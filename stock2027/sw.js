@@ -2,7 +2,7 @@
    Rede primeiro: abre sempre a versão mais recente quando há internet
    (acaba o problema "a app não atualiza"); sem internet mostra a última
    versão guardada. Os dados vêm sempre do Supabase (não ficam em cache). */
-const CACHE = 'stock2027-v1';
+const CACHE = 'stock2027-v2';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(
   caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())
