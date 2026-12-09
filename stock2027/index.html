@@ -219,7 +219,7 @@ nav .dot{position:absolute;top:-4px;right:calc(50% - 20px);min-width:18px;height
 const CONFIG = {
   SUPABASE_URL: "https://dcoeclhvtpwefdvbhfzh.supabase.co",
   SUPABASE_ANON_KEY: "sb_publishable_ZgXN6auHfUS8JOJlMlX4VQ_W-qo0qes",
-  VERSAO: "2027.4"
+  VERSAO: "2027.5"
 };
 const DEMO = new URLSearchParams(location.search).has('demo');
 
@@ -1278,7 +1278,9 @@ async function fxEscolher(){
     const linhas=await db.lerFatura(b64,f.type||'application/pdf');
     if(!VARS) VARS=await db.variantesTodas().catch(()=>[]);
     if(!linhas.length){ body.innerHTML='<div class="sub">Não encontrei artigos nesta fatura. Tenta outra foto ou o PDF.</div>'; return; }
-    FX=linhas.map(fxMatch); fxDraw();
+    FX=linhas.map(fxMatch);
+    const c=fxCands()[0]; if(c && (c.hit>=2 || c.hit===c.tot)) fxSetEnc(c.e.id, true);
+    fxDraw();
   }catch(e){ body.innerHTML=`<div class="sub" style="color:var(--red)">Não consegui ler a fatura: ${esc(erroMsg(e))}</div>`; }
 }
 function fxMatch(l){
@@ -1289,17 +1291,52 @@ function fxMatch(l){
   if(!p && desc){ const d=nrm(desc); p=S.prods.find(x=>x.nome&&d.includes(nrm(x.nome))); }
   return {ref, desc, qtd:num(l.quantidade??l.qtd??l.unds), preco:num(l.preco_unitario??l.preco??l.neto), pid:p?p.id:null, novo:'', incluir:!!p};
 }
+// ---- ligar a fatura a uma encomenda aberta (feita na app) ----
+function fxCands(){ const pids=new Set(FX.filter(l=>l.incluir&&l.pid).map(l=>l.pid));
+  return S.enc.map(e=>{ const ep=new Set(e.itens.map(i=>i.produto_id)); return {e, hit:[...ep].filter(x=>pids.has(x)).length, tot:ep.size}; })
+    .filter(c=>c.hit>0).sort((a,b)=>b.hit-a.hit||String(b.e.criado_em).localeCompare(String(a.e.criado_em))); }
+function fxSetEnc(id,silencioso){ FX._enc=id||null; const e=id&&S.enc.find(x=>x.id===id); if(e&&e.fornecedor) FX._forn=e.fornecedor; if(!silencioso) fxDraw(); }
+// reparte a quantidade da fatura pelas linhas da encomenda (primeiro a parte de outras clínicas, o excesso fica na clínica que recebe)
+function fxAlocar(e,sel){
+  const tot={}, val={}; sel.forEach(l=>{ if(l.pid && e.itens.some(i=>i.produto_id===l.pid)){ tot[l.pid]=(tot[l.pid]||0)+l.qtd; val[l.pid]=(val[l.pid]||0)+l.qtd*(l.preco||0); } });
+  const rec=[], div={};
+  [...new Set(e.itens.map(i=>i.produto_id))].forEach(pid=>{
+    const its=e.itens.filter(i=>i.produto_id===pid).sort((a,b)=>(destino(e,a)===e.clinica)-(destino(e,b)===e.clinica));
+    let q=tot[pid]||0; const preco=q>0&&val[pid]?+(val[pid]/q).toFixed(4):null;
+    its.forEach((i,k)=>{ let r=Math.min(q, num(i.quantidade)); if(k===its.length-1) r=q; q-=r; rec.push({item_id:i.id, recebido:r, preco}); (div[pid]=div[pid]||[]).push([destino(e,i),r]); });
+  });
+  return {rec, div, extra:sel.filter(l=>!l.pid || !e.itens.some(i=>i.produto_id===l.pid))};
+}
 function fxDraw(){
   const body=document.getElementById('fxBody'); const ok=FX.filter(l=>l.pid).length;
-  body.innerHTML=`<div class="sub">${ok} de ${FX.length} linhas reconhecidas. Nas outras, escolhe o produto ou escreve um nome novo para o criar.</div>
+  const cands=fxCands(), e=FX._enc&&S.enc.find(x=>x.id===FX._enc);
+  if(FX._enc && !e) FX._enc=null;
+  let encBox='';
+  if(cands.length || e){
+    const sel=FX.filter(l=>l.incluir&&l.qtd>0&&(l.pid||l.novo));
+    let resumo='';
+    if(e){ const A=fxAlocar(e,sel), recPids=new Set(sel.filter(l=>l.pid).map(l=>l.pid));
+      const nEnc=new Set(e.itens.map(i=>i.produto_id)).size, vem=[...new Set(e.itens.map(i=>i.produto_id))].filter(x=>recPids.has(x)).length;
+      const lev=A.rec.filter(r=>{ const i=e.itens.find(x=>x.id===r.item_id); return r.recebido>0 && destino(e,i)!==e.clinica; }).length;
+      FX._div=A.div;
+      resumo=`<div style="margin-top:6px">Ao dar entrada, a encomenda <b>fica fechada</b>: ${vem} de ${nEnc} produtos vêm nesta fatura${nEnc>vem?` · <b>${nEnc-vem} não vêm</b> e voltam à lista de compras`:''}${lev?` · ${lev} ${lev>1?'são':'é'} para outra clínica e ${lev>1?'vão':'vai'} para "Levar"`:''}${A.extra.length?` · ${A.extra.length} linha${A.extra.length>1?'s':''} fora da encomenda entra${A.extra.length>1?'m':''} como entrada normal`:''}.</div>`;
+    } else FX._div=null;
+    encBox=`<div class="hint">🧾 <b>Esta fatura é de uma encomenda feita na app?</b>
+      <select id="fxEnc" onchange="fxSetEnc(this.value)" style="display:block;width:100%;margin-top:6px;padding:9px;border:1px solid var(--line);border-radius:10px;background:#fff">
+        <option value="">Não — entrada normal (não mexe nas encomendas)</option>
+        ${cands.map(c=>`<option value="${c.e.id}" ${FX._enc===c.e.id?'selected':''}>${esc(c.e.fornecedor||'—')} · pedida ${fmtD(c.e.criado_em)} · ${c.hit} de ${c.tot} produtos</option>`).join('')}
+      </select>${resumo}</div>`;
+  }
+  body.innerHTML=encBox+`<div class="sub">${ok} de ${FX.length} linhas reconhecidas. Nas outras, escolhe o produto ou escreve um nome novo para o criar.</div>
     <div class="fxg" style="font-size:10.5px;color:var(--muted);text-transform:uppercase"><span>Produto</span><span style="text-align:center">Qt</span><span style="text-align:center">€/un</span><span></span></div>
     <div style="max-height:44vh;overflow:auto">${FX.map((l,i)=>{ const p=l.pid?S.prods.find(x=>x.id===l.pid):null;
-      const st=!l.incluir?'<span style="color:var(--muted)">ignorada</span>':l.pid?'<span style="color:var(--ok)">✓ reconhecido</span>':l.novo?'<span style="color:var(--primary)">✚ novo</span>':'<span style="color:var(--red)">escolhe ou escreve</span>';
+      const dv=l.incluir&&l.pid&&FX._div&&FX._div[l.pid], dvt=dv&&dv.length>1?' → '+dv.filter(x=>x[1]>0).map(x=>curto(x[0])+' '+fmt(x[1])).join(' · '):'';
+      const st=!l.incluir?'<span style="color:var(--muted)">ignorada</span>':dv?`<span style="color:var(--ok)">📦 da encomenda${esc(dvt)}</span>`:l.pid?'<span style="color:var(--ok)">✓ reconhecido</span>':l.novo?'<span style="color:var(--primary)">✚ novo</span>':'<span style="color:var(--red)">escolhe ou escreve</span>';
       return `<div class="fxrow" style="${l.incluir?'':'opacity:.45'}"><div style="font-size:12px;color:var(--muted);margin-bottom:5px">${esc(l.desc)} · <b style="color:var(--ink)">${esc(l.ref)}</b> · ${st}</div>
-        <div class="fxg"><input list="dlProds" value="${esc(p?dName(p):l.novo)}" placeholder="produto…" onchange="fxSet(${i},this.value)"><input value="${fmt(l.qtd)}" inputmode="decimal" onchange="FX[${i}].qtd=num(this.value)" style="text-align:center"><input value="${l.preco?String(l.preco).replace('.',','):''}" inputmode="decimal" onchange="FX[${i}].preco=num(this.value)" style="text-align:center"><button class="x" onclick="FX[${i}].incluir=!FX[${i}].incluir;fxDraw()">${l.incluir?'✕':'↺'}</button></div></div>`; }).join('')}</div>
+        <div class="fxg"><input list="dlProds" value="${esc(p?dName(p):l.novo)}" placeholder="produto…" onchange="fxSet(${i},this.value)"><input value="${fmt(l.qtd)}" inputmode="decimal" onchange="FX[${i}].qtd=num(this.value);if(FX._enc)fxDraw()" style="text-align:center"><input value="${l.preco?String(l.preco).replace('.',','):''}" inputmode="decimal" onchange="FX[${i}].preco=num(this.value)" style="text-align:center"><button class="x" onclick="FX[${i}].incluir=!FX[${i}].incluir;fxDraw()">${l.incluir?'✕':'↺'}</button></div></div>`; }).join('')}</div>
     ${dlProds()}
     <div class="field" style="margin-top:12px"><label>Fornecedor da fatura</label><input id="fxForn" list="dlForn" autocomplete="off" value="${esc(FX._forn||'')}" onchange="FX._forn=this.value">${dlForn()}</div>
-    <button class="btn ok" id="fxOk" onclick="fxGravar()">Dar entrada em ${esc(S.clin)}</button>`; }
+    <button class="btn ok" id="fxOk" onclick="fxGravar()">${e?'Dar entrada e fechar a encomenda':'Dar entrada em '+esc(S.clin)}</button>`; }
 function fxSet(i,v){ const p=prodPorNome(v); if(p){ FX[i].pid=p.id; FX[i].novo=''; } else { FX[i].pid=null; FX[i].novo=v.trim(); } FX[i].incluir=!!(p||v.trim()); fxDraw(); }
 async function fxGravar(){
   const forn=(document.getElementById('fxForn').value||'').trim()||null;
@@ -1307,8 +1344,18 @@ async function fxGravar(){
   if(!sel.length){ toast('Nada para registar.',null,true); return; }
   document.getElementById('fxOk').disabled=true;
   if(forn) await garantirFornecedor(forn);
-  let grupo=null, n=0, novos=0;
-  for(const l of sel){
+  let grupo=null, n=0, novos=0, lista=sel, encMsg='';
+  const e=FX._enc&&S.enc.find(x=>x.id===FX._enc);
+  if(e){
+    const A=fxAlocar(e,sel);
+    const g=await guard(()=>db.receberEncomenda(e.id, A.rec.map(r=>({...r, lote:null, validade:null}))));
+    if(!g){ document.getElementById('fxOk').disabled=false; return; }
+    // guardar as referências da fatura nos produtos da encomenda (para a próxima vez)
+    for(const l of sel.filter(l=>l.pid&&l.ref&&!A.extra.includes(l)))
+      if(!(VARS||[]).some(v=>v.produto_id===l.pid&&normRef(v.codigo)===normRef(l.ref))) await guard(async()=>{ await db.addVariante(l.pid,l.desc||null,l.ref); (VARS=VARS||[]).push({produto_id:l.pid,codigo:l.ref}); return true; });
+    encMsg=`Encomenda ${e.fornecedor||''} fechada`; lista=A.extra;
+  }
+  for(const l of lista){
     const ok=await guard(async()=>{
       let pid=l.pid;
       if(!pid){ const d=await db.criarProduto({nome:l.novo,referencia:l.ref||null,fornecedor:forn,unidade:'un'},S.clinicas.map(c=>c.nome),proximoCodigo()); pid=d.id; S.prods.push(d); novos++; }
@@ -1318,6 +1365,8 @@ async function fxGravar(){
     if(ok) n++;
   }
   closeSheet(); await recarregar(true); render();
+  if(e){ const lev=S.levar.filter(i=>i.de===S.clin).length;
+    toast(`✓ ${encMsg}${n?' · '+n+' entrada'+(n>1?'s':'')+' fora da encomenda':''}${novos?' · '+novos+' produto'+(novos>1?'s':'')+' novo'+(novos>1?'s':''):''}${lev?' · ver "Levar" em Compras':''}`); return; }
   toast(`✓ ${n} entrada${n===1?'':'s'}${novos?' · '+novos+' produto'+(novos>1?'s':'')+' novo'+(novos>1?'s':''):''}${n<sel.length?' · '+(sel.length-n)+' com erro':''}`, grupo?()=>anular(grupo):null);
 }
 
