@@ -64,7 +64,7 @@ window.demoDb = function(){
       movs.push({id:uid(),grupo:uid(),produto_id:id,clinica:c,tipo:'entrada',quantidade:6,preco:+(3+i*1.7).toFixed(2),fornecedor:p[3],perfil:'Fatura',origem:'fatura',anulado:false,criado_em:daysAgo(30),saldo_antes:null,saldo_apos:null});
     });
   });
-  const fornecedores=[{id:uid(),nome:'Douromed',email:'encomendas@douromed.exemplo',whatsapp:'',prazo_dias:5},{id:uid(),nome:'Dentalexpress',email:'',whatsapp:'351900000000',prazo_dias:7}];
+  const fornecedores=[{id:uid(),nome:'Douromed',email:'encomendas@douromed.exemplo',whatsapp:'',prazo_dias:5},{id:uid(),nome:'Dentalexpress',email:'',whatsapp:'351900000000',prazo_dias:7},{id:uid(),nome:'Henry Schein',email:'pedidos@henryschein.exemplo',whatsapp:'',prazo_dias:4}];
   const pid = n => produtos.find(p=>p.nome===n).id;
   const kits=[
     {id:uid(),nome:'Destartarização',icone:'🪥',ordem:1,ativo:true,itens:[['Babetes',1],['Sugadores',1],['Pasta de profilaxia',0.1],['Copos descartáveis',1]]},
@@ -80,6 +80,14 @@ window.demoDb = function(){
     ['Pontas de aspiração cirúrgica',2],['Cones de papel 25',3]];
   CL.forEach(c=>{ const id=uid(); encomendas.push({id,clinica:c,fornecedor:'Douromed',estado:'pedida',criado_em:daysAgo(3),
     itens:GRANDE.map(([n,q])=>({id:uid(),encomenda_id:id,produto_id:pid(n),quantidade:q,recebido:0}))}); });
+  // "Pedir" de exemplo na Póvoa (mesmo sem estar abaixo do mínimo)
+  [['Babetes',3],['Pasta de profilaxia',2]].forEach(([n,q])=>{ const x=stock.find(y=>y.produto_id===pid(n)&&y.clinica==='Póvoa de Lanhoso'); if(x){ x.pedido_qtd=q; x.pedido_em=daysAgo(1); x.pedido_por='Póvoa'; } });
+  // Cotação de exemplo em Paredes: Douromed e Dentalexpress já responderam, Henry Schein ainda não
+  const cotacoes=[];
+  { const id=uid(), P2=[['Luvas nitrilo M',10,7.90,8.40],['Máscaras cirúrgicas',6,3.10,2.85],['Compósito A2 seringa',4,null,18.50],['Rolos de algodão',6,2.20,2.35],['Agulhas 30G curtas',3,9.80,9.40]];
+    cotacoes.push({id,clinica:'Paredes',estado:'aberta',fornecedores:['Douromed','Dentalexpress','Henry Schein'],criado_em:daysAgo(2),
+      itens:P2.map(([n,q,a,b])=>{ const iid=uid(); return {id:iid,cotacao_id:id,produto_id:pid(n),quantidade:q,
+        precos:[a!=null&&{item_id:iid,fornecedor:'Douromed',preco:a},b!=null&&{item_id:iid,fornecedor:'Dentalexpress',preco:b}].filter(Boolean)}; })}); }
   const desejos=[{id:uid(),texto:'Espelhos intraorais',tipo:'compra',qtd:4,clinica:'Paredes',perfil:'Paredes',feito:false},{id:uid(),texto:'Scanner intraoral',tipo:'desejo',qtd:1,clinica:'Paredes',perfil:'Administrador',feito:false}];
 
   const pode = c => me && (me.papel==='admin' || me.clinica===c);
@@ -94,7 +102,7 @@ window.demoDb = function(){
       return {stock_id:s.id,clinica:s.clinica,quantidade:q,minimo:mn,maximo:s.maximo,localizacao:s.localizacao,validade:s.validade,etiqueta_em:s.etiqueta_em,
         produto_id:p.id,nome:p.nome,alcunha:p.alcunha,categoria:p.categoria,unidade:p.unidade,referencia:p.referencia,fornecedor:p.fornecedor,codigo:p.codigo,codigo_barras:p.codigo_barras,foto_url:p.foto_url,
         consumo_mensal:+(sai/3).toFixed(2), ultimo_preco:ent?ent.preco:null, abaixo_minimo:mn>0&&q<=mn,
-        sugestao_encomenda:Math.max(0,(s.maximo||mn*2)-q)};
+        sugestao_encomenda:Math.max(0,(s.maximo||mn*2)-q), pedido_qtd:s.pedido_qtd||null, pedido_em:s.pedido_em||null, pedido_por:s.pedido_por||null};
     }).filter(Boolean).sort((a,b)=>a.nome.localeCompare(b.nome,'pt'));
   }
   function mover(m){
@@ -151,10 +159,30 @@ window.demoDb = function(){
       cont.forEach(x=>{ const s=stk(x.produto_id,c); if(x.quantidade!==s.quantidade) mover({produto_id:x.produto_id,clinica:c,tipo:'ajuste',qtd:x.quantidade,nota:'Inventário',origem:'inventario',grupo:g}); if(x.etiqueta) s.etiqueta_em=now(); });
       return g; }); },
     encomendas(c){ return wait(encomendas.filter(e=>e.clinica===c&&e.estado==='pedida')); },
-    criarEncomenda(c,f,itens){ const id=uid(); encomendas.push({id,clinica:c,fornecedor:f,estado:'pedida',criado_em:now(),itens:itens.map(i=>({id:uid(),encomenda_id:id,produto_id:i.produto_id,quantidade:i.quantidade,recebido:0}))}); return wait(id); },
+    criarEncomenda(c,f,itens){ const id=uid(); encomendas.push({id,clinica:c,fornecedor:f,estado:'pedida',criado_em:now(),itens:itens.map(i=>({id:uid(),encomenda_id:id,produto_id:i.produto_id,quantidade:i.quantidade,recebido:0,preco_cotado:i.preco??null,para_clinica:i.para_clinica||null,transferido:false}))});
+      itens.forEach(i=>{ const s=stock.find(x=>x.produto_id===i.produto_id&&x.clinica===(i.para_clinica||c)); if(s){ s.pedido_qtd=null; s.pedido_em=null; s.pedido_por=null; } }); // como o gatilho do passo 7
+      return wait(id); },
+    encomendasAbertas(){ return wait(encomendas.filter(e=>e.estado==='pedida')); },
+    porLevar(){ return wait(encomendas.filter(e=>e.estado==='recebida').flatMap(e=>e.itens.filter(i=>i.para_clinica&&i.para_clinica!==e.clinica&&!i.transferido&&i.recebido>0)
+      .map(i=>({id:i.id,produto_id:i.produto_id,recebido:i.recebido,para_clinica:i.para_clinica,de:e.clinica,fornecedor:e.fornecedor,recebida_em:e.recebida_em})))); },
+    levarParte(ids){ return tryP(()=>{ let n=0; encomendas.forEach(e=>e.itens.forEach(i=>{ if(ids.includes(i.id)&&!i.transferido&&i.recebido>0&&i.para_clinica&&i.para_clinica!==e.clinica){
+        if(!pode(e.clinica)) throw new Error('Sem permissão para a clínica '+e.clinica+'.');
+        const a=stk(i.produto_id,e.clinica), b=stk(i.produto_id,i.para_clinica), g=uid(), t=now();
+        if(a.quantidade<i.recebido) throw new Error('Stock insuficiente em '+e.clinica+'.');
+        movs.push({id:uid(),grupo:g,produto_id:i.produto_id,clinica:e.clinica,tipo:'transferencia',quantidade:i.recebido,nota:'Transferência → '+i.para_clinica,perfil:me.nome,origem:'transferencia',anulado:false,criado_em:t});
+        movs.push({id:uid(),grupo:g,produto_id:i.produto_id,clinica:i.para_clinica,tipo:'transferencia',quantidade:i.recebido,nota:'Transferência ← '+e.clinica,perfil:me.nome,origem:'transferencia',anulado:false,criado_em:t});
+        a.quantidade-=i.recebido; b.quantidade+=i.recebido; i.transferido=true; n++; } }));
+      if(!n) throw new Error('Nada para levar (já foi levado?).'); return uid(); }); },
+    cotacoes(c){ return wait(cotacoes.filter(x=>x.clinica===c&&x.estado==='aberta')); },
+    criarCotacao(c,fs,itens){ if(!pode(c)) return fail('Esta conta não tem permissão para isto.'); const id=uid();
+      cotacoes.push({id,clinica:c,estado:'aberta',fornecedores:fs.slice(),criado_em:now(),itens:itens.map(i=>({id:uid(),cotacao_id:id,produto_id:i.produto_id,quantidade:i.quantidade,partes:i.partes||null,precos:[]}))}); return wait(id); },
+    guardarPrecos(f,linhas){ linhas.forEach(l=>{ const it=cotacoes.flatMap(c=>c.itens).find(i=>i.id===l.item_id); if(!it) return;
+      it.precos=it.precos.filter(p=>p.fornecedor!==f); if(l.preco!=null) it.precos.push({item_id:it.id,fornecedor:f,preco:l.preco}); }); return wait(true); },
+    juntarFornecedorCot(id,l){ const c=cotacoes.find(x=>x.id===id); if(c) c.fornecedores=l.slice(); return wait(true); },
+    fecharCotacao(id,e){ const c=cotacoes.find(x=>x.id===id); if(c) c.estado=e; return wait(true); },
     receberEncomenda(id,itens){ return tryP(()=>{ const e=encomendas.find(x=>x.id===id), g=uid();
       itens.forEach(x=>{ const it=e.itens.find(i=>i.id===x.item_id); if(it&&x.recebido>0){ mover({produto_id:it.produto_id,clinica:e.clinica,tipo:'entrada',qtd:x.recebido,preco:x.preco,fornecedor:e.fornecedor,lote:x.lote,validade:x.validade,nota:'Encomenda',origem:'encomenda',grupo:g}); it.recebido+=x.recebido; } });
-      e.estado='recebida'; return g; }); },
+      e.estado='recebida'; e.recebida_em=now(); return g; }); },
     cancelarEncomenda(id){ const e=encomendas.find(x=>x.id===id); if(e) e.estado='cancelada'; return wait(true); },
     desejos(){ return wait(desejos.filter(d=>!d.feito)); },
     addDesejo(d){ desejos.push({id:uid(),feito:false,...d}); return wait(true); },

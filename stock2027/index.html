@@ -219,7 +219,7 @@ nav .dot{position:absolute;top:-4px;right:calc(50% - 20px);min-width:18px;height
 const CONFIG = {
   SUPABASE_URL: "https://dcoeclhvtpwefdvbhfzh.supabase.co",
   SUPABASE_ANON_KEY: "sb_publishable_ZgXN6auHfUS8JOJlMlX4VQ_W-qo0qes",
-  VERSAO: "2027.2"
+  VERSAO: "2027.4"
 };
 const DEMO = new URLSearchParams(location.search).has('demo');
 
@@ -270,10 +270,32 @@ function realDb(){
     async inventario(clinica,contagens){ return chk(await sb.rpc('stk_inventario_aplicar',{p_clinica:clinica,p_contagens:contagens})); },
     async encomendas(clinica){ const e=chk(await sb.from('stk_encomendas').select('id,clinica,fornecedor,estado,nota,criado_em').eq('clinica',clinica).eq('estado','pedida').order('criado_em'));
       if(!e.length) return [];
-      const it=chk(await sb.from('stk_encomenda_itens').select('id,encomenda_id,produto_id,quantidade,recebido').in('encomenda_id',e.map(x=>x.id)));
+      const it=chk(await sb.from('stk_encomenda_itens').select('*').in('encomenda_id',e.map(x=>x.id)));
       return e.map(x=>({...x,itens:it.filter(i=>i.encomenda_id===x.id)})); },
+    async encomendasAbertas(){ const e=chk(await sb.from('stk_encomendas').select('id,clinica,fornecedor,estado,nota,criado_em').eq('estado','pedida').order('criado_em'));
+      if(!e.length) return [];
+      const it=chk(await sb.from('stk_encomenda_itens').select('*').in('encomenda_id',e.map(x=>x.id)));
+      return e.map(x=>({...x,itens:it.filter(i=>i.encomenda_id===x.id)})); },
+    async porLevar(){ // passo 7; antes de correr o SQL a coluna não existe e a lista fica vazia
+      const r=await sb.from('stk_encomenda_itens').select('id,encomenda_id,produto_id,recebido,para_clinica,stk_encomendas!inner(clinica,fornecedor,recebida_em)').not('para_clinica','is',null).eq('transferido',false).gt('recebido',0);
+      if(r.error) return [];
+      return r.data.filter(i=>i.para_clinica!==i.stk_encomendas.clinica).map(i=>({id:i.id,produto_id:i.produto_id,recebido:+i.recebido,para_clinica:i.para_clinica,de:i.stk_encomendas.clinica,fornecedor:i.stk_encomendas.fornecedor,recebida_em:i.stk_encomendas.recebida_em})); },
+    async levarParte(ids){ return chk(await sb.rpc('stk_levar_parte',{p_itens:ids})); },
     async criarEncomenda(clinica,fornecedor,itens){ const e=chk(await sb.from('stk_encomendas').insert({clinica,fornecedor}).select('id').single());
-      chk(await sb.from('stk_encomenda_itens').insert(itens.map(i=>({encomenda_id:e.id,produto_id:i.produto_id,quantidade:i.quantidade})))); return e.id; },
+      chk(await sb.from('stk_encomenda_itens').insert(itens.map(i=>({encomenda_id:e.id,produto_id:i.produto_id,quantidade:i.quantidade,...(i.preco!=null?{preco_cotado:i.preco}:{}),...(i.para_clinica?{para_clinica:i.para_clinica}:{})})))); return e.id; },
+    async cotacoes(clinica){ // passo 6; antes de correr o SQL a tabela não existe e a app segue sem cotações
+      const r=await sb.from('stk_cotacoes').select('id,clinica,estado,fornecedores,nota,criado_em').eq('clinica',clinica).eq('estado','aberta').order('criado_em');
+      if(r.error) return []; const c=r.data; if(!c.length) return [];
+      const it=chk(await sb.from('stk_cotacao_itens').select('*').in('cotacao_id',c.map(x=>x.id)));
+      const pr=it.length?chk(await sb.from('stk_cotacao_precos').select('item_id,fornecedor,preco').in('item_id',it.map(x=>x.id))):[];
+      return c.map(x=>({...x,itens:it.filter(i=>i.cotacao_id===x.id).map(i=>({...i,precos:pr.filter(p=>p.item_id===i.id)}))})); },
+    async criarCotacao(clinica,fornecedores,itens){ const c=chk(await sb.from('stk_cotacoes').insert({clinica,fornecedores}).select('id').single());
+      chk(await sb.from('stk_cotacao_itens').insert(itens.map(i=>({cotacao_id:c.id,produto_id:i.produto_id,quantidade:i.quantidade,...(i.partes?{partes:i.partes}:{})})))); return c.id; },
+    async guardarPrecos(fornecedor,linhas){ const ids=linhas.map(l=>l.item_id);
+      chk(await sb.from('stk_cotacao_precos').delete().eq('fornecedor',fornecedor).in('item_id',ids));
+      const ok=linhas.filter(l=>l.preco!=null); if(ok.length) chk(await sb.from('stk_cotacao_precos').insert(ok.map(l=>({item_id:l.item_id,fornecedor,preco:l.preco})))); },
+    async juntarFornecedorCot(id,lista){ chk(await sb.from('stk_cotacoes').update({fornecedores:lista}).eq('id',id)); },
+    async fecharCotacao(id,estado){ chk(await sb.from('stk_cotacoes').update({estado,decidida_em:new Date().toISOString()}).eq('id',id)); },
     async receberEncomenda(id,itens){ return chk(await sb.rpc('stk_receber_encomenda',{p_encomenda:id,p_itens:itens})); },
     async cancelarEncomenda(id){ chk(await sb.from('stk_encomendas').update({estado:'cancelada'}).eq('id',id)); },
     async desejos(){ return chk(await sb.from('stk_desejos').select('id,texto,clinica,tipo,feito,foto_url,qtd,perfil').eq('feito',false).order('criado_em')); },
@@ -306,7 +328,7 @@ function realDb(){
    ============================================================ */
 let db;
 const S = { me:null, clinicas:[], clin:null, view:'stock', filtro:'Todas',
-            stock:[], prods:[], forns:[], kits:[], enc:[], desejos:[] };
+            stock:[], stockAll:[], prods:[], forns:[], kits:[], enc:[], encAll:[], levar:[], cot:[], desejos:[] };
 const isAdmin = () => S.me && S.me.papel==='admin';
 const curto = c => (S.clinicas.find(x=>x.nome===c)||{}).curto || c;
 
@@ -336,8 +358,17 @@ function estado(r){ const q=+r.quantidade||0, m=+r.minimo||0;
   if(m>0 && q===m) return {cls:'amber',txt:'No mínimo'};
   if(q<=0) return {cls:'red',txt:'Esgotado'};
   return {cls:'',txt:''}; }
-const precisaComprar = r => (+r.minimo||0)>0 && (+r.quantidade||0)<=(+r.minimo||0);
-const encomendados = () => new Set(S.enc.flatMap(e=>e.itens.map(i=>i.produto_id)));
+const precisaComprar = r => ((+r.minimo||0)>0 && (+r.quantidade||0)<=(+r.minimo||0)) || (+r.pedido_qtd||0)>0;
+const destino = (e,i) => i.para_clinica || e.clinica;
+// produtos já encomendados (ou recebidos noutra clínica e ainda por trazer) para a clínica c
+const encomendadosDe = c => new Set([...S.encAll.flatMap(e=>e.itens.filter(i=>destino(e,i)===c).map(i=>i.produto_id)),
+                                     ...S.levar.filter(i=>i.para_clinica===c).map(i=>i.produto_id)]);
+const encomendados = () => encomendadosDe(S.clin);
+const sugerida = r => Math.max(1, num(r.pedido_qtd) || Math.ceil(+r.sugestao_encomenda||0) || 1);
+function agregarItens(itens){ const m=new Map(); itens.forEach(i=>{ const x=m.get(i.produto_id)||{produto_id:i.produto_id,quantidade:0,partes:{}};
+  x.quantidade+=num(i.quantidade); const c=i._dest||''; if(c) x.partes[c]=(x.partes[c]||0)+num(i.quantidade); m.set(i.produto_id,x); }); return [...m.values()]; }
+const partesTxt = (pt,base) => { const k=Object.keys(pt||{}); return k.length>1 ? k.map(c=>curto(c)+' '+fmt(pt[c])).join(' · ') : (k.length===1&&base&&k[0]!==base ? 'para '+curto(k[0]) : ''); };
+async function recarregarEnc(){ const [a,l]=await Promise.all([db.encomendasAbertas(), db.porLevar()]); S.encAll=a||[]; S.levar=l||[]; S.enc=S.encAll.filter(e=>e.clinica===S.clin); }
 
 /* ============================================================
    ARRANQUE / SESSÃO
@@ -385,7 +416,7 @@ async function entrar(){
 }
 async function recarregar(tudo){
   document.getElementById('hClin').innerHTML=esc(S.clin)+(isAdmin()&&S.clinicas.length>1?' ▾':'');
-  const tarefas=[db.stock(S.clin).then(d=>S.stock=d), db.encomendas(S.clin).then(d=>S.enc=d)];
+  const tarefas=[db.stock(S.clin).then(d=>S.stock=d), recarregarEnc(), db.cotacoes(S.clin).then(d=>S.cot=d)];
   if(tudo) tarefas.push(db.produtos().then(d=>S.prods=d), db.fornecedores().then(d=>S.forns=d), db.kits().then(d=>S.kits=d));
   await guard(()=>Promise.all(tarefas));
   updDot();
@@ -435,6 +466,7 @@ function rStock(){
     const pills=[];
     if(e.txt) pills.push(`<span class="pill ${e.cls}">${e.txt}</span>`);
     if(enc.has(r.produto_id)) pills.push(`<span class="pill blue">Encomendado</span>`);
+    else if(+r.pedido_qtd>0) pills.push(`<span class="pill amber">Pedido ×${fmt(r.pedido_qtd)}</span>`);
     if(d!=null && d<0) pills.push(`<span class="pill red">Validade expirada</span>`);
     else if(d!=null && d<=60) pills.push(`<span class="pill amber">Val. ${fmtD(r.validade)}</span>`);
     const sub = pills.length ? pills.join('') : esc([r.categoria, r.localizacao?('📍 '+r.localizacao):'', r.minimo>0?('mín. '+fmt(r.minimo)):''].filter(Boolean).join(' · '));
@@ -494,7 +526,10 @@ function drawProd(){
         ${dlForn()}`:''}
       <div class="field"><label>Nota (opcional)</label><input id="mNota" autocomplete="off"></div>
       <button class="btn ${t==='saida'?'red':t==='entrada'?'ok':'primary'}" id="mOk" onclick="confirmMov()">${t==='saida'?'Registar saída':t==='entrada'?'Registar entrada':'Guardar contagem'}</button>
-      ${S.clinicas.length>1?`<button class="btn ghost" onclick="openTransfer()">⇄ Enviar para outra clínica</button>`:''}`;
+      ${S.clinicas.length>1?`<button class="btn ghost" onclick="openTransfer()">⇄ Enviar para outra clínica</button>`:''}
+      ${encomendados().has(r.produto_id)?`<div class="hint" style="margin-top:12px">🛒 Já está encomendado para ${esc(curto(S.clin))}.</div>`
+        : +r.pedido_qtd>0?`<div class="hint" style="margin-top:12px;display:flex;align-items:center;gap:8px"><span style="flex:1">🛒 Pedido para encomendar: <b>${fmt(r.pedido_qtd)} ${esc(r.unidade||'un')}</b>${r.pedido_por?' · '+esc(r.pedido_por):''}${r.pedido_em?' · '+fmtD(r.pedido_em):''}</span><button onclick="pedir(0)">Tirar</button></div>`
+        : `<div style="display:flex;gap:8px;align-items:center;margin-top:12px;padding:10px 12px;border:1px dashed var(--line);border-radius:12px"><span style="flex:1;font-size:14px">🛒 Pedir para encomendar</span><input id="pq" value="${fmt(Math.ceil(+r.sugestao_encomenda||0)||1)}" inputmode="decimal" style="width:54px;text-align:center;padding:8px 4px;border:1px solid var(--line);border-radius:10px"><button class="btn primary sm" onclick="pedir(num(document.getElementById('pq').value))">Pedir</button></div>`}`;
   } else if(P.tab==='hist'){
     body=`<div id="histBox"><div class="spin"></div></div>`;
   } else {
@@ -532,6 +567,10 @@ function drawProd(){
   if(P.tab==='hist') loadHist(r);
   if(P.tab==='cfg') loadVars(r.produto_id);
 }
+async function pedir(q){ const r=rowOf(P.pid); if(!r) return;
+  const f = q>0 ? {pedido_qtd:q, pedido_em:new Date().toISOString(), pedido_por:S.me.nome} : {pedido_qtd:null, pedido_em:null, pedido_por:null};
+  if(!await guard(async()=>{ await db.guardarStock(r.stock_id,f); return true; })) return;
+  Object.assign(r,f); updDot(); drawProd(); render(); toast(q>0?`Pedido: ${fmt(q)} ${r.unidade||'un'} · ${dName(r)}`:'Pedido retirado'); }
 function nud(d){ const i=document.getElementById('mq'); i.value=fmt(Math.max(0,num(i.value)+d)); }
 async function confirmMov(){
   const r=rowOf(P.pid), t=P.tipo, q=num(document.getElementById('mq').value);
@@ -708,58 +747,108 @@ async function kApagar(){ if(!confirm('Apagar o kit "'+KE.nome+'"?')) return;
    COMPRAS / ENCOMENDAS
    ============================================================ */
 const CQ={}, CSEL={};
+let COMP_AMBAS=null;
+const comprasAmbas = () => { if(S.clinicas.length<2) return false;
+  if(COMP_AMBAS===null){ try{ const v=localStorage.getItem('stk27_comp_ambas'); COMP_AMBAS = v!=null ? v==='1' : (S.clin==='Paredes'||isAdmin()); }catch(e){ COMP_AMBAS=S.clin==='Paredes'; } }
+  return COMP_AMBAS; };
+function setAmbas(v){ COMP_AMBAS=v; try{ localStorage.setItem('stk27_comp_ambas',v?'1':'0'); }catch(e){} rCompras(); }
+// linhas "para encomendar" (uma por clínica e produto)
+function linhasCompra(){ const amb=comprasAmbas(), base=amb?S.stockAll:S.stock;
+  const enc={}; S.clinicas.forEach(c=>enc[c.nome]=encomendadosDe(c.nome)); enc[S.clin]=enc[S.clin]||encomendadosDe(S.clin);
+  return base.filter(r=>(amb||r.clinica===S.clin)&&precisaComprar(r)&&!(enc[r.clinica]||new Set()).has(r.produto_id)); }
 async function rCompras(){
   document.getElementById('main').innerHTML='<div class="spin"></div>';
-  S.desejos=await guard(()=>db.desejos())||[];
-  const enc=encomendados();
-  const low=S.stock.filter(r=>precisaComprar(r)&&!enc.has(r.produto_id));
+  const amb=comprasAmbas();
+  const [des,all]=await Promise.all([guard(()=>db.desejos()), amb?guard(()=>db.stock(null)):Promise.resolve(null)]);
+  S.desejos=des||[]; if(all) S.stockAll=all;
+  const low=linhasCompra();
   let h='';
+  if(S.clinicas.length>1) h+=`<div class="chips"><button class="chip ${amb?'':'on'}" onclick="setAmbas(false)">Só ${esc(curto(S.clin))}</button><button class="chip ${amb?'on':''}" onclick="setAmbas(true)">As duas clínicas</button></div>`;
+  // trazer de outra clínica / levar para outra clínica
+  const levar=S.levar.filter(i=>i.de===S.clin), vir=S.levar.filter(i=>i.para_clinica===S.clin);
+  const porDest={}; levar.forEach(i=>(porDest[i.para_clinica]=porDest[i.para_clinica]||[]).push(i));
+  Object.keys(porDest).forEach(d=>{ const L=porDest[d];
+    h+=`<div class="card" style="border-color:var(--amber);background:var(--amber-bg)"><h3>📦 Levar para ${esc(d)}</h3><div class="sub" style="margin:2px 0 6px">Chegou cá mas é de ${esc(curto(d))}. Quando levares, toca no botão: sai do stock de ${esc(curto(S.clin))} e entra no de ${esc(curto(d))}.</div>`+
+      L.map(i=>{ const p=S.prods.find(x=>x.id===i.produto_id)||{}; return `<div class="row"><div class="nm">${esc(dName(p))}<small>${esc(i.fornecedor||'')}</small></div><b>${fmt(i.recebido)} ${esc(p.unidade||'un')}</b></div>`; }).join('')+
+      `<button class="btn primary" data-d="${esc(d)}" onclick="levarPara(this.dataset.d)">Já levei para ${esc(curto(d))}</button></div>`; });
+  if(vir.length){ const de=[...new Set(vir.map(i=>i.de))];
+    h+=`<div class="card"><h3>📦 Em ${esc(de.map(curto).join(', '))}, à espera de vir</h3><div class="sub" style="margin:2px 0 6px">Já chegou. Entra no stock de ${esc(curto(S.clin))} quando ${esc(de.map(curto).join('/'))} marcar que levou.</div>`+
+      vir.map(i=>{ const p=S.prods.find(x=>x.id===i.produto_id)||{}; return `<div class="row"><div class="nm">${esc(dName(p))}</div><b>${fmt(i.recebido)} ${esc(p.unidade||'un')}</b></div>`; }).join('')+`</div>`; }
   if(low.length){
-    const g={}; low.forEach(r=>{ const f=firstForn(r.fornecedor)||'Sem fornecedor'; (g[f]=g[f]||[]).push(r); });
-    h+=`<div class="sect">Para encomendar · ${esc(S.clin)}</div>`;
-    Object.keys(g).sort((a,b)=>a.localeCompare(b,'pt')).forEach(f=>{
-      h+=`<div class="card"><div style="display:flex;align-items:center;margin-bottom:4px"><h3 style="flex:1">${esc(f)}</h3><small style="color:var(--muted)">${g[f].length} produto${g[f].length>1?'s':''}</small></div>`;
-      g[f].sort((a,b)=>dName(a).localeCompare(dName(b),'pt')).forEach(r=>{ const k=S.clin+r.produto_id;
-        if(CSEL[k]===undefined) CSEL[k]=true; if(CQ[k]===undefined) CQ[k]=Math.max(1,Math.ceil(+r.sugestao_encomenda||0));
-        h+=`<div class="row"><input type="checkbox" class="chk" ${CSEL[k]?'checked':''} onchange="CSEL['${k}']=this.checked">
-          <div class="nm">${esc(dName(r))}<small>tem ${fmt(r.quantidade)} · mín. ${fmt(r.minimo)}${r.referencia?' · ref '+esc(r.referencia):''}</small></div>
-          <div class="qbox"><button onclick="cq('${k}',-1)">−</button><input id="cq_${k}" value="${CQ[k]}" inputmode="decimal" onchange="CQ['${k}']=num(this.value)"><button onclick="cq('${k}',1)">+</button></div></div>`; });
+    const g={}; low.forEach(r=>{ const f=firstForn(r.fornecedor)||'Sem fornecedor'; ((g[f]=g[f]||{})[r.produto_id]=g[f][r.produto_id]||[]).push(r); });
+    h+=`<div class="sect">Para encomendar · ${amb?'as duas clínicas':esc(S.clin)}</div>`;
+    Object.keys(g).sort((a,b)=>a.localeCompare(b,'pt')).forEach(f=>{ const prods=Object.values(g[f]);
+      h+=`<div class="card"><div style="display:flex;align-items:center;margin-bottom:4px"><h3 style="flex:1">${esc(f)}</h3><small style="color:var(--muted)">${prods.length} produto${prods.length>1?'s':''}</small></div>`;
+      prods.sort((a,b)=>dName(a[0]).localeCompare(dName(b[0]),'pt')).forEach(rs=>{ const r0=rs[0];
+        h+=`<div class="row" style="flex-wrap:wrap"><div class="nm" style="flex-basis:100%">${esc(dName(r0))}${r0.referencia?`<small>ref ${esc(r0.referencia)}</small>`:''}</div>`;
+        rs.sort((a,b)=>a.clinica===S.clin?-1:b.clinica===S.clin?1:0).forEach(r=>{ const k=r.clinica+r.produto_id;
+          if(CSEL[k]===undefined) CSEL[k]=true; if(CQ[k]===undefined) CQ[k]=sugerida(r);
+          const why=(+r.pedido_qtd>0)?`<span class="pill amber" style="margin:0">pedido${r.pedido_por?' por '+esc(r.pedido_por):''}</span>`:`tem ${fmt(r.quantidade)} · mín. ${fmt(r.minimo)}`;
+          h+=`<div style="display:flex;align-items:center;gap:8px;width:100%;padding:3px 0"><input type="checkbox" class="chk" ${CSEL[k]?'checked':''} onchange="CSEL['${k}']=this.checked">
+            <div style="flex:1;min-width:0;font-size:12.5px;color:var(--muted)">${amb?`<b style="color:var(--ink)">${esc(curto(r.clinica))}</b> · `:''}${why}</div>
+            <div class="qbox"><button onclick="cq('${k}',-1)">−</button><input id="cq_${k}" value="${fmt(CQ[k])}" inputmode="decimal" onchange="CQ['${k}']=num(this.value)"><button onclick="cq('${k}',1)">+</button></div></div>`; });
+        h+=`</div>`; });
       h+=`<button class="btn primary" style="padding:12px;font-size:15px" data-f="${esc(f)}" onclick="criarEnc(this.dataset.f)">Encomendar a ${esc(f)}</button></div>`;
     });
-  } else h+=`<div class="empty" style="padding:24px 10px">✓ Nada abaixo do mínimo em ${esc(S.clin)}.</div>`;
+  } else h+=`<div class="empty" style="padding:24px 10px">✓ Nada para encomendar${amb?' nas duas clínicas':' em '+esc(S.clin)}.</div>`;
+  h+=`<button class="btn" style="margin:2px 0 6px;background:#fff;border:1px solid var(--line);color:var(--primary-d)" onclick="novaCot()">Pedir cotação a vários fornecedores</button>`;
+  if(S.cot.length){
+    h+=`<div class="sect">Cotações · à espera de preços</div>`;
+    S.cot.forEach(c=>{ const resp=c.fornecedores.filter(f=>c.itens.some(i=>i.precos.some(p=>p.fornecedor===f)));
+      h+=`<div class="card"><div style="display:flex;align-items:center;gap:8px"><h3 style="flex:1">Cotação · ${c.itens.length} produto${c.itens.length>1?'s':''}</h3><small style="color:var(--muted)">pedida ${fmtD(c.criado_em)}</small></div>
+        <div style="margin:4px 0 8px">${c.fornecedores.map(f=>`<span class="pill ${resp.includes(f)?'ok':'blue'}">${esc(f)}${resp.includes(f)?' ✓':''}</span>`).join('')}</div>
+        <div class="sub" style="margin:0 0 4px">${resp.length} de ${c.fornecedores.length} fornecedores com preços registados.</div>
+        <div class="g2"><button class="btn primary" onclick="cotPrecos('${c.id}')">Registar preços</button><button class="btn ok" onclick="cotComparar('${c.id}')">Comparar e decidir</button></div>
+        <div class="g2"><button class="btn ghost" style="font-size:13.5px;padding:9px" onclick="enviarCot('${c.id}')">Reenviar pedido</button><button class="btn ghost" style="font-size:13.5px;padding:9px;color:var(--muted)" onclick="cancelarCot('${c.id}')">Cancelar cotação</button></div></div>`; });
+  }
+  const linhasEnc = (e,soDe) => { const its=agregarItens(e.itens.filter(i=>!soDe||destino(e,i)===soDe).map(i=>({...i,_dest:destino(e,i)})));
+    return its.slice(0,its.length>6?4:6).map(i=>{ const p=S.prods.find(x=>x.id===i.produto_id); const pt=partesTxt(i.partes,e.clinica);
+      return `<div class="row"><div class="nm">${esc(p?dName(p):'?')}${pt?`<small>${esc(pt)}</small>`:''}</div><b>${fmt(i.quantidade)} ${esc(p?p.unidade||'un':'')}</b></div>`; }).join('')+
+      (its.length>6?`<div class="sub" style="margin:6px 0 10px">+ mais ${its.length-4} produtos (${its.length} no total)</div>`:''); };
   if(S.enc.length){
     h+=`<div class="sect">Encomendado · à espera</div>`;
-    S.enc.forEach(e=>{ h+=`<div class="card"><div style="display:flex;align-items:center;gap:8px"><h3 style="flex:1">${esc(e.fornecedor||'—')}</h3><small style="color:var(--muted)">pedida ${fmtD(e.criado_em)}</small></div>`+
-      e.itens.slice(0,e.itens.length>6?4:6).map(i=>{ const p=S.prods.find(x=>x.id===i.produto_id); return `<div class="row"><div class="nm">${esc(p?dName(p):'?')}</div><b>${fmt(i.quantidade)} ${esc(p?p.unidade||'un':'')}</b></div>`; }).join('')+
-      (e.itens.length>6?`<div class="sub" style="margin:6px 0 10px">+ mais ${e.itens.length-4} produtos (${e.itens.length} no total)</div>`:'')+
+    S.enc.forEach(e=>{ const outras=[...new Set(e.itens.map(i=>destino(e,i)).filter(c=>c!==e.clinica))];
+      h+=`<div class="card"><div style="display:flex;align-items:center;gap:8px"><h3 style="flex:1">${esc(e.fornecedor||'—')}</h3><small style="color:var(--muted)">pedida ${fmtD(e.criado_em)}</small></div>`+
+      (outras.length?`<div style="margin:2px 0 4px"><span class="pill amber">inclui ${esc(outras.map(curto).join(', '))}</span></div>`:'')+linhasEnc(e)+
       `<div class="g2"><button class="btn ok" onclick="openReceber('${e.id}')">Chegou</button><button class="btn ghost" onclick="partilharEnc('${e.id}')">Reenviar</button></div>
        <button class="btn ghost" style="font-size:13.5px;padding:9px;color:var(--muted)" onclick="cancelarEnc('${e.id}')">Cancelar encomenda</button></div>`; });
   }
-  const outros=S.desejos.filter(d=>d.tipo!=='desejo' && (!d.clinica||d.clinica==='Ambas'||d.clinica===S.clin));
+  const deOutras=S.encAll.filter(e=>e.clinica!==S.clin&&e.itens.some(i=>destino(e,i)===S.clin));
+  if(deOutras.length){
+    h+=`<div class="sect">Encomendado por outra clínica · para ${esc(curto(S.clin))}</div>`;
+    deOutras.forEach(e=>{ h+=`<div class="card"><div style="display:flex;align-items:center;gap:8px"><h3 style="flex:1">${esc(e.fornecedor||'—')}</h3><small style="color:var(--muted)">${esc(curto(e.clinica))} · ${fmtD(e.criado_em)}</small></div>${linhasEnc(e,S.clin)}</div>`; });
+  }
+  const outros=S.desejos.filter(d=>d.tipo!=='desejo' && (amb || !d.clinica||d.clinica==='Ambas'||d.clinica===S.clin));
   h+=`<div class="sect">Outros a comprar</div><div class="card">`+
-    (outros.length? outros.map(d=>`<div class="row">${d.foto_url?`<img class="thumb" style="width:34px;height:34px" src="${esc(d.foto_url)}" alt="">`:''}<div class="nm">${esc(d.texto)}<small>${esc(d.perfil||'')}</small></div><b>×${fmt(d.qtd||1)}</b><button class="x" onclick="delDes('${d.id}')" aria-label="Remover">✕</button></div>`).join('')
+    (outros.length? outros.map(d=>`<div class="row">${d.foto_url?`<img class="thumb" style="width:34px;height:34px" src="${esc(d.foto_url)}" alt="">`:''}<div class="nm">${esc(d.texto)}<small>${esc([...new Set([amb&&d.clinica&&d.clinica!=='Ambas'?curto(d.clinica):'',d.perfil].filter(Boolean))].join(' · '))}</small></div><b>×${fmt(d.qtd||1)}</b><button class="x" onclick="delDes('${d.id}')" aria-label="Remover">✕</button></div>`).join('')
       : '<div class="sub" style="margin:0">Coisas que não estão no catálogo ou que queres pedir já.</div>')+
     `<div style="display:flex;gap:8px;margin-top:10px"><input id="oQ" value="1" inputmode="numeric" style="width:50px;text-align:center;padding:10px 4px;border:1px solid var(--line);border-radius:10px"><input id="oTxt" list="dlProds" placeholder="acrescentar artigo…" autocomplete="off" style="flex:1;min-width:0;padding:10px;border:1px solid var(--line);border-radius:10px" onkeydown="if(event.key==='Enter')addOutro()"><button class="btn primary sm" onclick="addOutro()">+</button></div>${dlProds()}</div>`;
   if(S.view==='compras') document.getElementById('main').innerHTML=h;
 }
 function cq(k,d){ CQ[k]=Math.max(0,(num(CQ[k]))+d); const i=document.getElementById('cq_'+k); if(i) i.value=fmt(CQ[k]); }
 async function criarEnc(f){
-  const enc=encomendados();
-  const itens=S.stock.filter(r=>precisaComprar(r)&&!enc.has(r.produto_id)&&(firstForn(r.fornecedor)||'Sem fornecedor')===f)
-    .filter(r=>CSEL[S.clin+r.produto_id]&&num(CQ[S.clin+r.produto_id])>0).map(r=>({produto_id:r.produto_id,quantidade:num(CQ[S.clin+r.produto_id])}));
+  const itens=linhasCompra().filter(r=>(firstForn(r.fornecedor)||'Sem fornecedor')===f)
+    .filter(r=>CSEL[r.clinica+r.produto_id]&&num(CQ[r.clinica+r.produto_id])>0)
+    .map(r=>({produto_id:r.produto_id,quantidade:num(CQ[r.clinica+r.produto_id]),para_clinica:r.clinica===S.clin?null:r.clinica}));
   if(!itens.length){ toast('Seleciona pelo menos um produto.',null,true); return; }
   const id=await guard(()=>db.criarEncomenda(S.clin, f==='Sem fornecedor'?null:f, itens)); if(!id) return;
-  S.enc=await db.encomendas(S.clin); updDot(); await rCompras(); partilharEnc(id);
+  await recarregarEnc(); await recarregar(false); updDot(); await rCompras(); partilharEnc(id);
 }
+async function levarPara(dest){ const L=S.levar.filter(i=>i.de===S.clin&&i.para_clinica===dest);
+  if(!L.length) return;
+  if(!confirm(`Confirmas que levaste ${L.length} produto${L.length>1?'s':''} para ${dest}? Sai do stock de ${S.clin} e entra no de ${dest}.`)) return;
+  const g=await guard(()=>db.levarParte(L.map(i=>i.id))); if(!g) return;
+  await recarregar(false); await rCompras(); toast('Passou para o stock de '+curto(dest)); }
 function textoEnc(e){
   let t=`Encomenda — Dentalsaúde ${S.clin}\n${e.fornecedor?'Fornecedor: '+e.fornecedor+'\n':''}Data: ${new Date().toLocaleDateString('pt-PT')}\n\n`;
-  e.itens.forEach(i=>{ const p=S.prods.find(x=>x.id===i.produto_id)||{}; t+=`• ${dName(p)}${p.referencia?' (ref. '+p.referencia+')':''} — ${fmt(i.quantidade)} ${p.unidade||'un'}\n`; });
+  agregarItens(e.itens).forEach(i=>{ const p=S.prods.find(x=>x.id===i.produto_id)||{}; t+=`• ${dName(p)}${p.referencia?' (ref. '+p.referencia+')':''} — ${fmt(i.quantidade)} ${p.unidade||'un'}\n`; });
   return t+'\nObrigado.';
 }
-function partilharEnc(id){ const e=S.enc.find(x=>x.id===id); if(!e) return;
+function partilharEnc(id){ const e=S.encAll.find(x=>x.id===id); if(!e) return;
   const f=S.forns.find(x=>nrm(x.nome)===nrm(e.fornecedor))||{};
   window._enc=e;
-  sheet(`<h2>Enviar encomenda</h2><div class="sub">${esc(e.fornecedor||'Sem fornecedor')} · ${e.itens.length} produto${e.itens.length>1?'s':''}. Já ficou marcada como <b>Encomendado</b>.</div>
+  const nP=agregarItens(e.itens).length;
+  sheet(`<h2>Enviar encomenda</h2><div class="sub">${esc(e.fornecedor||'Sem fornecedor')} · ${nP} produto${nP>1?'s':''}. Já ficou marcada como <b>Encomendado</b>.</div>
     <textarea id="encTxt" style="width:100%;min-height:170px;padding:12px;border:1px solid var(--line);border-radius:12px;font-size:14px">${esc(textoEnc(e))}</textarea>
     <div class="g2"><button class="btn wa" onclick="encWhats('${esc(f.whatsapp||'')}')">WhatsApp</button><button class="btn primary" onclick="encEmail('${esc(f.email||'')}')">Email</button></div>
     <div class="g2"><button class="btn ghost" onclick="encCopiar()">Copiar texto</button><button class="btn ghost" onclick="encPDF()">PDF com fotos</button></div>
@@ -776,7 +865,7 @@ async function encPDF(){
   const {jsPDF}=window.jspdf, doc=new jsPDF({unit:'mm',format:'a4'}); let y=16;
   doc.setFont('helvetica','bold'); doc.setFontSize(16); doc.setTextColor(18,112,153); doc.text('Encomenda — Dentalsaúde '+S.clin,14,y); y+=7;
   doc.setFont('helvetica','normal'); doc.setFontSize(10); doc.setTextColor(110); doc.text((e.fornecedor?e.fornecedor+' · ':'')+new Date().toLocaleDateString('pt-PT'),14,y); y+=8;
-  for(const i of e.itens){ const p=S.prods.find(x=>x.id===i.produto_id)||{};
+  for(const i of agregarItens(e.itens)){ const p=S.prods.find(x=>x.id===i.produto_id)||{};
     if(y>270){ doc.addPage(); y=16; }
     if(p.foto_url){ const d=await imgDataURL(p.foto_url); if(d) try{ doc.addImage(d,'JPEG',14,y,16,16); }catch(_){} }
     doc.setTextColor(40); doc.setFont('helvetica','bold'); doc.setFontSize(11); doc.text(doc.splitTextToSize(dName(p),120)[0],34,y+6);
@@ -792,13 +881,14 @@ async function guardarPDF(doc,nome){
 }
 function openReceber(id){ const e=S.enc.find(x=>x.id===id), n=e.itens.length;
   const btn=`<button class="btn ok" onclick="receber('${id}')">Dar entrada no stock (${n} produto${n>1?'s':''})</button>`;
-  sheet(`<h2>Chegou a encomenda</h2><div class="sub">${esc(e.fornecedor||'')} · entra no stock de ${esc(S.clin)}.<br>As quantidades já vêm preenchidas com o que foi pedido. <b>Só muda o que veio diferente</b> (0 se não veio).</div>`+
+  const outrasR=[...new Set(e.itens.map(i=>destino(e,i)).filter(c=>c!==e.clinica))];
+  sheet(`<h2>Chegou a encomenda</h2><div class="sub">${esc(e.fornecedor||'')} · entra no stock de ${esc(S.clin)}.${outrasR.length?` O que é <b>para ${esc(outrasR.map(curto).join(', '))}</b> fica cá até o levares (aparece em Compras → Levar).`:''}<br>As quantidades já vêm preenchidas com o que foi pedido. <b>Só muda o que veio diferente</b> (0 se não veio).</div>`+
     (n>8?btn:'')+
     `<div class="rcg rch"><span>Produto</span><span>Chegou</span><span>€/un</span></div>`+
     e.itens.map(i=>{ const p=S.prods.find(x=>x.id===i.produto_id)||{}, r=rowOf(i.produto_id)||{};
-      return `<div class="rcrow" id="rr_${i.id}"><div class="rcg"><div class="rcn"><b>${esc(dName(p))}</b><small>pedido ${fmt(i.quantidade)} ${esc(p.unidade||'un')}</small></div>
+      return `<div class="rcrow" id="rr_${i.id}"><div class="rcg"><div class="rcn"><b>${esc(dName(p))}</b><small>pedido ${fmt(i.quantidade)} ${esc(p.unidade||'un')}${destino(e,i)!==e.clinica?` · <span class="pill amber" style="margin:0">para ${esc(curto(destino(e,i)))}</span>`:''}</small></div>
         <input id="rq_${i.id}" inputmode="decimal" value="${fmt(i.quantidade)}" data-ped="${i.quantidade}" oninput="rcMarca('${i.id}')">
-        <input id="rp_${i.id}" inputmode="decimal" placeholder="—" value="${r.ultimo_preco!=null?String(r.ultimo_preco).replace('.',','):''}"></div>
+        <input id="rp_${i.id}" inputmode="decimal" placeholder="—" value="${(i.preco_cotado??r.ultimo_preco)!=null?String(i.preco_cotado??r.ultimo_preco).replace('.',','):''}"></div>
         <details><summary>Lote / validade</summary><div class="g2" style="margin-top:6px"><input id="rl_${i.id}" placeholder="Lote"><input id="rv_${i.id}" type="date"></div></details></div>`; }).join('')+
     `<div style="margin-top:12px">${btn}</div>`); }
 function rcMarca(id){ const q=document.getElementById('rq_'+id); document.getElementById('rr_'+id).classList.toggle('dif', num(q.value)!==+q.dataset.ped); }
@@ -806,9 +896,133 @@ async function receber(id){ const e=S.enc.find(x=>x.id===id);
   const itens=e.itens.map(i=>{ const p=document.getElementById('rp_'+i.id).value.trim();
     return {item_id:i.id, recebido:num(document.getElementById('rq_'+i.id).value), preco:p?num(p):null, lote:document.getElementById('rl_'+i.id).value.trim()||null, validade:document.getElementById('rv_'+i.id).value||null}; });
   const g=await guard(()=>db.receberEncomenda(id,itens)); if(!g) return;
-  closeSheet(); await recarregar(false); render(); toast('Encomenda recebida e no stock', ()=>anular(g)); }
+  closeSheet(); await recarregar(false); render();
+  const lev=S.levar.filter(i=>i.de===S.clin).length;
+  toast(lev?`Recebida. Há ${lev} produto${lev>1?'s':''} para levar — vê em Compras.`:'Encomenda recebida e no stock', ()=>anular(g)); }
 async function cancelarEnc(id){ if(!confirm('Cancelar esta encomenda? Os produtos voltam à lista "Para encomendar".')) return;
-  if(await guard(async()=>{ await db.cancelarEncomenda(id); return true; })){ S.enc=await db.encomendas(S.clin); updDot(); render(); } }
+  if(await guard(async()=>{ await db.cancelarEncomenda(id); return true; })){ await recarregarEnc(); updDot(); render(); } }
+/* ============================================================
+   COTAÇÕES — pedir preço a vários fornecedores, comparar, encomendar
+   ============================================================ */
+let CE=null, CC=null;
+function sheetScroll(v){ const e=document.querySelector('#sheetBg .sheet'); if(!e) return null; if(v!=null){ e.scrollTop=v; e.style.animation='none'; } return e.scrollTop; }
+function novaCot(){
+  const itens=linhasCompra().filter(r=>CSEL[r.clinica+r.produto_id]!==false)
+    .map(r=>({produto_id:r.produto_id,clinica:r.clinica,quantidade:num(CQ[r.clinica+r.produto_id])||sugerida(r)}));
+  const usados=new Set(itens.map(i=>firstForn((S.prods.find(p=>p.id===i.produto_id)||{}).fornecedor)).filter(Boolean));
+  CE={itens, forns:new Set(S.forns.filter(f=>usados.has(f.nome)||f.email||f.whatsapp).map(f=>f.nome))};
+  drawCot(); }
+function ceSync(){ if(!CE) return; CE.itens.forEach((it,k)=>{ const e=document.getElementById('ceq_'+k); if(e) it.quantidade=num(e.value); }); }
+function drawCot(){ const sc=sheetScroll();
+  const linhas=CE.itens.map((it,k)=>{ const p=S.prods.find(x=>x.id===it.produto_id)||{};
+    return `<div class="row"><div class="nm">${esc(dName(p))}<small>${[it.clinica&&S.clinicas.length>1?curto(it.clinica):'',p.referencia?'ref '+p.referencia:''].filter(Boolean).map(esc).join(' · ')}</small></div>
+      <input id="ceq_${k}" value="${fmt(it.quantidade)}" inputmode="decimal" style="width:58px;text-align:center;padding:8px 4px;border:1px solid var(--line);border-radius:10px"><small style="color:var(--muted);width:24px">${esc(p.unidade||'un')}</small>
+      <button class="x" onclick="ceDel(${k})" aria-label="Tirar">✕</button></div>`; }).join('');
+  const fl=S.forns.map(f=>`<label class="row" style="cursor:pointer"><input type="checkbox" class="chk" ${CE.forns.has(f.nome)?'checked':''} onchange="ceForn(this.dataset.f,this.checked)" data-f="${esc(f.nome)}">
+      <div class="nm">${esc(f.nome)}<small>${f.email?esc(f.email):f.whatsapp?'WhatsApp '+esc(f.whatsapp):'sem contacto guardado'}</small></div></label>`).join('');
+  sheet(`<h2>Pedir cotação</h2><div class="sub">Escolhe os produtos e a quem pedir preço. Segue um só pedido para todos; depois registas as respostas e a app mostra quem fica mais barato.</div>
+    <div class="sect">Produtos (${CE.itens.length})</div><div class="card" style="padding:4px 12px">${linhas||'<div class="sub" style="margin:8px 0">Acrescenta os produtos abaixo.</div>'}
+      <div style="display:flex;gap:8px;margin:10px 0 8px"><input id="ceQ" value="1" inputmode="decimal" style="width:50px;text-align:center;padding:10px 4px;border:1px solid var(--line);border-radius:10px"><input id="ceProd" list="dlProds" placeholder="acrescentar produto…" autocomplete="off" style="flex:1;min-width:0;padding:10px;border:1px solid var(--line);border-radius:10px" onkeydown="if(event.key==='Enter')ceAdd()"><button class="btn primary sm" onclick="ceAdd()">+</button></div>${dlProds()}</div>
+    <div class="sect">Pedir a</div><div class="card" style="padding:4px 12px">${fl||'<div class="sub" style="margin:8px 0">Ainda não há fornecedores — cria-os em Mais → Fornecedores.</div>'}</div>
+    <button class="btn primary" onclick="ceCriar()">Criar pedido de cotação</button>`); sheetScroll(sc); }
+function ceAdd(){ ceSync(); const p=prodPorNome(document.getElementById('ceProd').value); const q=num(document.getElementById('ceQ').value)||1;
+  if(!p){ toast('Escolhe um produto da lista.',null,true); return; }
+  const ex=CE.itens.find(i=>i.produto_id===p.id&&i.clinica===S.clin); if(ex) ex.quantidade=q; else CE.itens.push({produto_id:p.id,clinica:S.clin,quantidade:q});
+  const f=firstForn(p.fornecedor); if(f && S.forns.some(x=>x.nome===f)) CE.forns.add(f);
+  drawCot(); setTimeout(()=>{ const e=document.getElementById('ceProd'); if(e) e.focus(); },50); }
+function ceDel(k){ ceSync(); CE.itens.splice(k,1); drawCot(); }
+function ceForn(f,on){ ceSync(); if(on) CE.forns.add(f); else CE.forns.delete(f); }
+async function ceCriar(){ ceSync();
+  const misto=CE.itens.some(i=>i.clinica&&i.clinica!==S.clin);
+  const itens=agregarItens(CE.itens.filter(i=>i.quantidade>0).map(i=>({...i,_dest:i.clinica||S.clin}))).map(i=>({produto_id:i.produto_id,quantidade:i.quantidade,...(misto?{partes:i.partes}:{})}));
+  const forns=S.forns.map(f=>f.nome).filter(n=>CE.forns.has(n));
+  if(!itens.length){ toast('Acrescenta pelo menos um produto.',null,true); return; }
+  if(!forns.length){ toast('Escolhe pelo menos um fornecedor.',null,true); return; }
+  const id=await guard(()=>db.criarCotacao(S.clin,forns,itens)); if(!id) return;
+  CE=null; S.cot=await db.cotacoes(S.clin); closeSheet(); await rCompras(); enviarCot(id); }
+function textoCot(c){
+  let t=`Pedido de cotação — Dentalsaúde ${S.clin}\nData: ${new Date().toLocaleDateString('pt-PT')}\n\nBom dia. Agradecemos o vosso melhor preço (sem IVA), o prazo de entrega e os portes para:\n\n`;
+  c.itens.forEach(i=>{ const p=S.prods.find(x=>x.id===i.produto_id)||{}; t+=`• ${dName(p)}${p.referencia?' (ref. '+p.referencia+')':''} — ${fmt(i.quantidade)} ${p.unidade||'un'}\n`; });
+  return t+'\nSe algum produto não tiverem, indiquem por favor uma alternativa equivalente.\n\nObrigado.';
+}
+function enviarCot(id){ const c=S.cot.find(x=>x.id===id); if(!c) return;
+  const fs=c.fornecedores.map(n=>S.forns.find(f=>f.nome===n)||{nome:n});
+  const emails=fs.filter(f=>f.email).map(f=>f.email), was=fs.filter(f=>f.whatsapp), sem=fs.filter(f=>!f.email&&!f.whatsapp);
+  window._cotEmails=emails.join(',');
+  sheet(`<h2>Enviar pedido de cotação</h2><div class="sub">${c.itens.length} produto${c.itens.length>1?'s':''} · ${c.fornecedores.map(esc).join(', ')}</div>
+    <textarea id="encTxt" style="width:100%;min-height:170px;padding:12px;border:1px solid var(--line);border-radius:12px;font-size:14px">${esc(textoCot(c))}</textarea>
+    ${emails.length?`<button class="btn primary" onclick="cotEmail()">Email para ${emails.length} fornecedor${emails.length>1?'es':''} (em Bcc)</button>`:''}
+    ${was.map(f=>`<button class="btn wa" onclick="encWhats('${esc(f.whatsapp)}')">WhatsApp · ${esc(f.nome)}</button>`).join('')}
+    <button class="btn ghost" onclick="encCopiar()">Copiar texto</button>
+    ${sem.length?`<div class="hint" style="margin-top:12px">Sem email nem WhatsApp guardado: <b>${sem.map(f=>esc(f.nome)).join(', ')}</b>. Copia o texto e envia por outra via, ou guarda o contacto em Mais → Fornecedores.</div>`:''}
+    <div class="sub" style="margin-top:10px">Em Bcc nenhum fornecedor vê os outros. Quando responderem, toca em <b>Registar preços</b>.</div>`); }
+function cotEmail(){ location.href='mailto:?bcc='+encodeURIComponent(window._cotEmails||'').replace(/%2C/g,',')+'&subject='+encodeURIComponent('Pedido de cotação — Dentalsaúde '+S.clin)+'&body='+encodeURIComponent(encTxt()); }
+async function cancelarCot(id){ if(!confirm('Cancelar esta cotação? Os preços registados deixam de aparecer.')) return;
+  if(await guard(async()=>{ await db.fecharCotacao(id,'cancelada'); return true; })){ S.cot=await db.cotacoes(S.clin); render(); } }
+const precoTxt = v => v==null?'':String(+(+v).toFixed(4)).replace('.',',');
+function cotPrecos(id,forn){ const c=S.cot.find(x=>x.id===id); if(!c) return;
+  forn = forn || c.fornecedores.find(f=>!c.itens.some(i=>i.precos.some(p=>p.fornecedor===f))) || c.fornecedores[0];
+  const chips=c.fornecedores.map(f=>{ const n=c.itens.filter(i=>i.precos.some(p=>p.fornecedor===f)).length;
+    return `<button class="chip ${f===forn?'on':''}" data-f="${esc(f)}" onclick="cotPrecos('${id}',this.dataset.f)">${esc(f)}${n?' · '+n:''}</button>`; }).join('');
+  window._cpForn=forn;
+  sheet(`<h2>Registar preços</h2><div class="sub">Preço por unidade da app (un, cx…), <b>sem IVA</b>. Deixa vazio o que o fornecedor não tem.</div>
+    <div class="chips">${chips}<button class="chip" onclick="cotOutroForn('${id}')">+ outro</button></div>
+    <div class="rcg rch"><span>Produto</span><span>Qtd</span><span>€/un</span></div>`+
+    c.itens.map(i=>{ const p=S.prods.find(x=>x.id===i.produto_id)||{}, r=rowOf(i.produto_id)||{}, pr=i.precos.find(x=>x.fornecedor===forn);
+      return `<div class="rcrow"><div class="rcg"><div class="rcn"><b>${esc(dName(p))}</b><small>${r.ultimo_preco!=null?'último pago '+eur(r.ultimo_preco):'sem preço anterior'}</small></div>
+        <span style="text-align:center;font-size:14px">${fmt(i.quantidade)}</span>
+        <input id="cp_${i.id}" inputmode="decimal" placeholder="—" value="${pr?precoTxt(pr.preco):''}"></div></div>`; }).join('')+
+    `<button class="btn primary" style="margin-top:12px" onclick="cotGuardarPrecos('${id}')">Guardar preços de ${esc(forn)}</button>`); }
+async function cotOutroForn(id){ const c=S.cot.find(x=>x.id===id); const n=(prompt('Nome do fornecedor (tem de existir em Mais → Fornecedores):')||'').trim(); if(!n) return;
+  const f=S.forns.find(x=>nrm(x.nome)===nrm(n)); if(!f){ toast('Esse fornecedor não existe. Cria-o primeiro em Mais → Fornecedores.',null,true); return; }
+  if(!c.fornecedores.includes(f.nome)){ const l=[...c.fornecedores,f.nome]; if(!await guard(async()=>{ await db.juntarFornecedorCot(id,l); return true; })) return; c.fornecedores=l; }
+  cotPrecos(id,f.nome); }
+async function cotGuardarPrecos(id){ const c=S.cot.find(x=>x.id===id), forn=window._cpForn;
+  const linhas=c.itens.map(i=>{ const v=document.getElementById('cp_'+i.id).value.trim(); return {item_id:i.id, preco:v?num(v):null}; });
+  if(!await guard(async()=>{ await db.guardarPrecos(forn,linhas); return true; })) return;
+  S.cot=await db.cotacoes(S.clin); toast('Preços de '+forn+' guardados');
+  const c2=S.cot.find(x=>x.id===id), falta=c2&&c2.fornecedores.find(f=>!c2.itens.some(i=>i.precos.some(p=>p.fornecedor===f)));
+  if(falta) cotPrecos(id,falta); else { closeSheet(); render(); cotComparar(id); } }
+function cotMaisBarato(i){ return i.precos.slice().sort((a,b)=>a.preco-b.preco)[0]; }
+function cotComparar(id){ const c=S.cot.find(x=>x.id===id); if(!c) return;
+  if(!CC||CC.id!==id){ CC={id,esc:{}}; c.itens.forEach(i=>{ const m=cotMaisBarato(i); CC.esc[i.id]=m?m.fornecedor:null; }); }
+  drawComparar(); }
+function ccTudo(f){ const c=S.cot.find(x=>x.id===CC.id);
+  c.itens.forEach(i=>{ const m=cotMaisBarato(i); CC.esc[i.id]= f==='*' ? (m?m.fornecedor:null) : (i.precos.some(p=>p.fornecedor===f)?f:(m?m.fornecedor:null)); }); drawComparar(); }
+function ccEsc(item,f){ CC.esc[item]=f||null; drawComparar(); }
+function drawComparar(){ const c=S.cot.find(x=>x.id===CC.id), sc=sheetScroll();
+  const n=c.itens.length, tot={}, cnt={};
+  c.fornecedores.forEach(f=>{ tot[f]=0; cnt[f]=0; });
+  c.itens.forEach(i=>i.precos.forEach(p=>{ if(p.fornecedor in tot){ tot[p.fornecedor]+=p.preco*i.quantidade; cnt[p.fornecedor]++; } }));
+  const resumo=c.fornecedores.map(f=>`<div class="row"><div class="nm">${esc(f)}<small>${cnt[f]} de ${n} produtos com preço</small></div><b>${cnt[f]?eur(tot[f]):'—'}</b>${cnt[f]?`<button class="btn ghost sm" data-f="${esc(f)}" onclick="ccTudo(this.dataset.f)">Tudo aqui</button>`:''}</div>`).join('');
+  const itens=c.itens.map(i=>{ const p=S.prods.find(x=>x.id===i.produto_id)||{}, m=cotMaisBarato(i);
+    const ops=i.precos.slice().sort((a,b)=>a.preco-b.preco).map(pr=>`<button class="chip ${CC.esc[i.id]===pr.fornecedor?'on':''}" data-f="${esc(pr.fornecedor)}" onclick="ccEsc('${i.id}',this.dataset.f)">${esc(pr.fornecedor)} · ${eur(pr.preco)}${m&&pr.fornecedor===m.fornecedor&&i.precos.length>1?' ★':''}</button>`).join('');
+    return `<div class="card" style="padding:10px 12px"><div style="display:flex;gap:8px"><b style="flex:1;font-size:14.5px">${esc(dName(p))}</b><small style="color:var(--muted)">${fmt(i.quantidade)} ${esc(p.unidade||'un')}${partesTxt(i.partes,c.clinica)?' · '+esc(partesTxt(i.partes,c.clinica)):''}</small></div>
+      ${i.precos.length?`<div class="chips" style="flex-wrap:wrap;padding:6px 0 0">${ops}<button class="chip ${CC.esc[i.id]?'':'on'}" onclick="ccEsc('${i.id}','')">não encomendar</button></div>`:'<div class="sub" style="margin:4px 0 0">Ainda sem preços — fica de fora.</div>'}</div>`; }).join('');
+  const g={}; let total=0;
+  c.itens.forEach(i=>{ const f=CC.esc[i.id]; if(!f) return; const pr=i.precos.find(p=>p.fornecedor===f); if(!pr) return;
+    (g[f]=g[f]||{n:0,v:0}); g[f].n++; g[f].v+=pr.preco*i.quantidade; total+=pr.preco*i.quantidade; });
+  const nf=Object.keys(g).length, fora=c.itens.filter(i=>!CC.esc[i.id]).length;
+  sheet(`<h2>Comparar e decidir</h2><div class="sub">O ★ marca o mais barato de cada produto. Escolhe a quem comprar cada um, ou usa "Tudo aqui" para juntar tudo num fornecedor (pode compensar pelos portes).</div>
+    <div class="sect">Total por fornecedor (sem IVA)</div><div class="card" style="padding:4px 12px">${resumo}</div>
+    <button class="btn ghost" style="margin-top:0" onclick="ccTudo('*')">Tudo ao mais barato</button>
+    <div class="sect">Produtos</div>${itens}
+    <div class="card" style="background:var(--primary-bg);border-color:var(--primary-bg)">${nf?Object.keys(g).map(f=>`<div style="display:flex;font-size:14px;padding:2px 0"><span style="flex:1">${esc(f)} · ${g[f].n} produto${g[f].n>1?'s':''}</span><b>${eur(g[f].v)}</b></div>`).join('')+`<div style="display:flex;font-size:15px;padding-top:6px;margin-top:4px;border-top:1px solid #fff"><b style="flex:1">Total</b><b>${eur(total)}</b></div>`:'<div class="sub" style="margin:0">Nada escolhido.</div>'}
+      ${fora?`<div class="sub" style="margin:6px 0 0">${fora} produto${fora>1?'s':''} fica${fora>1?'m':''} de fora.</div>`:''}</div>
+    <button class="btn ok" ${nf?'':'disabled style="opacity:.5"'} onclick="cotDecidir()">Criar ${nf>1?nf+' encomendas':'encomenda'}</button>`); sheetScroll(sc); }
+async function cotDecidir(){ const c=S.cot.find(x=>x.id===CC.id); const g={};
+  c.itens.forEach(i=>{ const f=CC.esc[i.id]; const pr=f&&i.precos.find(p=>p.fornecedor===f); if(!pr) return;
+    const pt=i.partes&&Object.keys(i.partes).length?i.partes:{[c.clinica]:i.quantidade};
+    Object.entries(pt).forEach(([cl,q])=>{ if(num(q)>0) (g[f]=g[f]||[]).push({produto_id:i.produto_id,quantidade:num(q),preco:pr.preco,para_clinica:cl===c.clinica?null:cl}); }); });
+  const fs=Object.keys(g); if(!fs.length) return;
+  if(!confirm(`Criar ${fs.length>1?fs.length+' encomendas':'a encomenda'} (${fs.join(', ')}) e fechar esta cotação?`)) return;
+  const ids=await guard(async()=>{ const out=[]; for(const f of fs) out.push({f,id:await db.criarEncomenda(S.clin,f,g[f])}); await db.fecharCotacao(c.id,'decidida'); return out; });
+  if(!ids) return; CC=null;
+  await recarregarEnc(); await recarregar(false); S.cot=await db.cotacoes(S.clin); updDot(); await rCompras();
+  if(ids.length===1){ partilharEnc(ids[0].id); return; }
+  sheet(`<h2>Encomendas criadas</h2><div class="sub">Já ficaram como <b>Encomendado</b>. Envia cada uma ao seu fornecedor:</div>`+
+    ids.map(x=>`<button class="btn primary" onclick="partilharEnc('${x.id}')">Enviar a ${esc(x.f)}</button>`).join('')+
+    `<button class="btn ghost" onclick="closeSheet()">Feito</button>`); }
 async function addOutro(){ const t=document.getElementById('oTxt').value.trim(); if(!t){ toast('Escreve o artigo.',null,true); return; }
   if(await guard(async()=>{ await db.addDesejo({texto:t,tipo:'compra',qtd:num(document.getElementById('oQ').value)||1,clinica:S.clin,perfil:S.me.nome}); return true; })) rCompras(); }
 async function delDes(id){ if(await guard(async()=>{ await db.delDesejo(id); return true; })) render(); }
