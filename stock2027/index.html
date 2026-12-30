@@ -219,7 +219,7 @@ nav .dot{position:absolute;top:-4px;right:calc(50% - 20px);min-width:18px;height
 const CONFIG = {
   SUPABASE_URL: "https://dcoeclhvtpwefdvbhfzh.supabase.co",
   SUPABASE_ANON_KEY: "sb_publishable_ZgXN6auHfUS8JOJlMlX4VQ_W-qo0qes",
-  VERSAO: "2027.5"
+  VERSAO: "2027.6"
 };
 const DEMO = new URLSearchParams(location.search).has('demo');
 
@@ -235,6 +235,8 @@ function realDb(){
     for(;;){ const d=chk(await mk().range(from, from+999)); out=out.concat(d||[]); if(!d || d.length<1000) break; from+=1000; }
     return out;
   }
+  // passo 11; antes de correr o SQL a coluna não existe e a app segue sem conversão guardada
+  const semEmb = r => r.error && /unidades_embalagem/.test(r.error.message||'');
   const PCOLS='id,nome,alcunha,categoria,unidade,referencia,fornecedor,codigo,codigo_barras,foto_url,ativo';
   return {
     async session(){ const {data}=await sb.auth.getSession(); return data && data.session; },
@@ -247,9 +249,11 @@ function realDb(){
     async clinicas(){ return chk(await sb.from('stk_clinicas').select('nome,curto,ordem').eq('ativa',true).order('ordem')); },
     async stock(clinica){ return all(()=>{ let q=sb.from('stk_v_stock').select('*').order('nome').order('stock_id'); if(clinica) q=q.eq('clinica',clinica); return q; }); },
     async produtos(){ return all(()=>sb.from('stk_produtos').select(PCOLS).eq('ativo',true).order('nome')); },
-    async variantes(pid){ return chk(await sb.from('stk_variantes').select('id,produto_id,nome_comercial,codigo').eq('produto_id',pid).order('criado_em')); },
-    async variantesTodas(){ return all(()=>sb.from('stk_variantes').select('produto_id,nome_comercial,codigo').order('id')); },
-    async addVariante(pid,nome,codigo){ chk(await sb.from('stk_variantes').insert({produto_id:pid,nome_comercial:nome||null,codigo:codigo||null})); },
+    async variantes(pid){ const f=c=>sb.from('stk_variantes').select(c).eq('produto_id',pid).order('criado_em'); let r=await f('id,produto_id,nome_comercial,codigo,unidades_embalagem'); if(semEmb(r)) r=await f('id,produto_id,nome_comercial,codigo'); return chk(r); },
+    async variantesTodas(){ const f=c=>all(()=>sb.from('stk_variantes').select(c).order('id'));
+      try{ return await f('id,produto_id,nome_comercial,codigo,unidades_embalagem'); }catch(e){ if(!semEmb({error:e})) throw e; return f('id,produto_id,nome_comercial,codigo'); } },
+    async addVariante(pid,nome,codigo,emb){ const b={produto_id:pid,nome_comercial:nome||null,codigo:codigo||null}; let r=await sb.from('stk_variantes').insert(emb>0&&emb!==1?{...b,unidades_embalagem:emb}:b); if(semEmb(r)) r=await sb.from('stk_variantes').insert(b); chk(r); },
+    async guardarEmb(id,emb){ const r=await sb.from('stk_variantes').update({unidades_embalagem:emb}).eq('id',id); if(semEmb(r)) throw new Error('Falta correr o passo 11 no Supabase para guardar as unidades por caixa.'); chk(r); },
     async delVariante(id){ chk(await sb.from('stk_variantes').delete().eq('id',id)); },
     async movs(pid,clinica,n){ return chk(await sb.from('stk_movimentos').select('id,tipo,quantidade,nota,perfil,preco,fornecedor,lote,validade,origem,anulado,grupo,criado_em').eq('produto_id',pid).eq('clinica',clinica).order('criado_em',{ascending:false}).limit(n||30)); },
     async movsPeriodo(de,ate,clinica){ return all(()=>{ let q=sb.from('stk_movimentos').select('produto_id,clinica,tipo,quantidade,nota,perfil,preco,fornecedor,lote,validade,origem,anulado,criado_em').gte('criado_em',de+'T00:00:00').lte('criado_em',ate+'T23:59:59').order('criado_em').order('id'); if(clinica) q=q.eq('clinica',clinica); return q; }); },
@@ -364,7 +368,7 @@ const destino = (e,i) => i.para_clinica || e.clinica;
 const encomendadosDe = c => new Set([...S.encAll.flatMap(e=>e.itens.filter(i=>destino(e,i)===c).map(i=>i.produto_id)),
                                      ...S.levar.filter(i=>i.para_clinica===c).map(i=>i.produto_id)]);
 const encomendados = () => encomendadosDe(S.clin);
-const sugerida = r => Math.max(1, num(r.pedido_qtd) || Math.ceil(+r.sugestao_encomenda||0) || 1);
+const sugerida = r => { if(num(r.pedido_qtd)) return num(r.pedido_qtd); const q=Math.max(1, Math.ceil(+r.sugestao_encomenda||0)), n=embProd(r.produto_id); return Math.ceil(q/n)*n; }; // caixas inteiras
 function agregarItens(itens){ const m=new Map(); itens.forEach(i=>{ const x=m.get(i.produto_id)||{produto_id:i.produto_id,quantidade:0,partes:{}};
   x.quantidade+=num(i.quantidade); const c=i._dest||''; if(c) x.partes[c]=(x.partes[c]||0)+num(i.quantidade); m.set(i.produto_id,x); }); return [...m.values()]; }
 const partesTxt = (pt,base) => { const k=Object.keys(pt||{}); return k.length>1 ? k.map(c=>curto(c)+' '+fmt(pt[c])).join(' · ') : (k.length===1&&base&&k[0]!==base ? 'para '+curto(k[0]) : ''); };
@@ -417,7 +421,7 @@ async function entrar(){
 async function recarregar(tudo){
   document.getElementById('hClin').innerHTML=esc(S.clin)+(isAdmin()&&S.clinicas.length>1?' ▾':'');
   const tarefas=[db.stock(S.clin).then(d=>S.stock=d), recarregarEnc(), db.cotacoes(S.clin).then(d=>S.cot=d)];
-  if(tudo) tarefas.push(db.produtos().then(d=>S.prods=d), db.fornecedores().then(d=>S.forns=d), db.kits().then(d=>S.kits=d));
+  if(tudo) tarefas.push(db.produtos().then(d=>S.prods=d), db.fornecedores().then(d=>S.forns=d), db.kits().then(d=>S.kits=d), comVars());
   await guard(()=>Promise.all(tarefas));
   updDot();
 }
@@ -520,6 +524,7 @@ function drawProd(){
       ${t==='ajuste'?'<div class="sub" style="text-align:center;margin:8px 0 0">Quantos há agora, ao todo?</div>':''}
       <div class="stepper"><button onclick="nud(-1)">−</button><input id="mq" type="text" inputmode="decimal" value="${t==='ajuste'?fmt(r.quantidade):1}"><button onclick="nud(1)">+</button></div>
       ${t!=='ajuste'?`<div class="quick">${[1,2,5,10].map(n=>`<button onclick="document.getElementById('mq').value=${n}">${n}</button>`).join('')}</div>`:''}
+      ${t==='entrada'&&embProd(r.produto_id)>1?`<div class="hint" style="margin:0 0 12px;display:flex;align-items:center;gap:8px"><span style="flex:1">📦 1 caixa = <b>${fmt(embProd(r.produto_id))} ${esc(r.unidade||'un')}</b>. O preço é por ${esc(r.unidade||'un')}.</span><button onclick="document.getElementById('mq').value=${embProd(r.produto_id)}">1 caixa</button></div>`:''}
       ${t==='entrada'?`<div class="g2"><div class="field"><label>Preço por ${esc(r.unidade||'un')} (€)</label><input id="mPreco" inputmode="decimal" placeholder="opcional" value="${r.ultimo_preco!=null?String(r.ultimo_preco).replace('.',','):''}"></div>
         <div class="field"><label>Fornecedor</label><input id="mForn" list="dlForn" value="${esc(firstForn(r.fornecedor))}" autocomplete="off"></div></div>
         <div class="g2"><div class="field"><label>Lote</label><input id="mLote" placeholder="opcional" autocomplete="off"></div><div class="field"><label>Validade</label><input id="mVal" type="date"></div></div>
@@ -529,7 +534,7 @@ function drawProd(){
       ${S.clinicas.length>1?`<button class="btn ghost" onclick="openTransfer()">⇄ Enviar para outra clínica</button>`:''}
       ${encomendados().has(r.produto_id)?`<div class="hint" style="margin-top:12px">🛒 Já está encomendado para ${esc(curto(S.clin))}.</div>`
         : +r.pedido_qtd>0?`<div class="hint" style="margin-top:12px;display:flex;align-items:center;gap:8px"><span style="flex:1">🛒 Pedido para encomendar: <b>${fmt(r.pedido_qtd)} ${esc(r.unidade||'un')}</b>${r.pedido_por?' · '+esc(r.pedido_por):''}${r.pedido_em?' · '+fmtD(r.pedido_em):''}</span><button onclick="pedir(0)">Tirar</button></div>`
-        : `<div style="display:flex;gap:8px;align-items:center;margin-top:12px;padding:10px 12px;border:1px dashed var(--line);border-radius:12px"><span style="flex:1;font-size:14px">🛒 Pedir para encomendar</span><input id="pq" value="${fmt(Math.ceil(+r.sugestao_encomenda||0)||1)}" inputmode="decimal" style="width:54px;text-align:center;padding:8px 4px;border:1px solid var(--line);border-radius:10px"><button class="btn primary sm" onclick="pedir(num(document.getElementById('pq').value))">Pedir</button></div>`}`;
+        : `<div style="display:flex;gap:8px;align-items:center;margin-top:12px;padding:10px 12px;border:1px dashed var(--line);border-radius:12px"><span style="flex:1;font-size:14px">🛒 Pedir para encomendar</span><input id="pq" value="${fmt(sugerida({...r,pedido_qtd:0}))}" inputmode="decimal" style="width:54px;text-align:center;padding:8px 4px;border:1px solid var(--line);border-radius:10px"><button class="btn primary sm" onclick="pedir(num(document.getElementById('pq').value))">Pedir</button></div>`}`;
   } else if(P.tab==='hist'){
     body=`<div id="histBox"><div class="spin"></div></div>`;
   } else {
@@ -557,6 +562,7 @@ function drawProd(){
         <button class="btn ghost sm" onclick="escolherFoto('${r.produto_id}')">${r.foto_url?'Alterar foto':'Adicionar foto'}</button>
         ${r.foto_url?`<button class="btn ghost sm" onclick="removerFoto('${r.produto_id}')">Remover</button>`:''}</div>
       <div class="sect">Marcas / códigos do fornecedor <small style="text-transform:none;letter-spacing:0;font-weight:400">(ajudam a ler faturas)</small></div>
+      <div class="sub" style="margin:0 0 6px">“Caixa de”: quantas unidades da app (${esc(r.unidade||'un')}) vêm em cada caixa faturada. Deixa 1 se contas a caixa inteira.</div>
       <div id="varBox"><div class="spin" style="margin:10px auto;width:20px;height:20px"></div></div>
       <div style="display:flex;gap:8px;margin-top:8px"><input id="vNome" placeholder="marca" autocomplete="off" style="flex:2;min-width:0;padding:10px;border:1px solid var(--line);border-radius:10px"><input id="vCod" placeholder="código" autocomplete="off" style="flex:1;min-width:0;padding:10px;border:1px solid var(--line);border-radius:10px"><button class="btn primary sm" onclick="addVar('${r.produto_id}')">+</button></div>
       <button class="btn ghost" style="margin-top:16px" onclick="etiquetasPDF([rowOf('${r.produto_id}')])">🏷 Imprimir etiqueta QR</button>
@@ -619,12 +625,14 @@ async function desativar(pid){
 }
 async function loadVars(pid){
   const el=document.getElementById('varBox'); const d=await guard(()=>db.variantes(pid)); if(!el||!el.isConnected) return;
-  el.innerHTML=(d&&d.length)? d.map(v=>`<div class="row"><div class="nm">${esc(v.nome_comercial||'(sem nome)')}${v.codigo?`<small>código ${esc(v.codigo)}</small>`:''}</div><button class="x" onclick="delVar('${v.id}','${pid}')" aria-label="Remover">✕</button></div>`).join('')
+  el.innerHTML=(d&&d.length)? d.map(v=>`<div class="row"><div class="nm">${esc(v.nome_comercial||'(sem nome)')}${v.codigo?`<small>código ${esc(v.codigo)}</small>`:''}</div><small style="color:var(--muted)">caixa de</small><input value="${fmt(embDe(v))}" inputmode="decimal" aria-label="Unidades por caixa" onchange="embVar('${v.id}','${pid}',this.value)" style="width:52px;text-align:center;padding:7px 4px;border:1px solid var(--line);border-radius:9px"><button class="x" onclick="delVar('${v.id}','${pid}')" aria-label="Remover">✕</button></div>`).join('')
     : '<div class="sub" style="margin:0">Sem marcas registadas.</div>';
 }
 async function addVar(pid){ const n=document.getElementById('vNome').value.trim(), c=document.getElementById('vCod').value.trim();
   if(!n&&!c){ toast('Escreve a marca ou o código.',null,true); return; }
   if(await guard(async()=>{ await db.addVariante(pid,n,c); return true; })){ document.getElementById('vNome').value=''; document.getElementById('vCod').value=''; loadVars(pid); VARS=null; } }
+async function embVar(id,pid,v){ const n=num(v); if(n<=0){ toast('Indica quantas unidades traz a caixa (1 se não vier em caixa).',null,true); loadVars(pid); return; }
+  if(await guard(async()=>{ await db.guardarEmb(id,n); return true; })){ VARS=null; toast(n===1?'Sem conversão':'Guardado: 1 caixa = '+fmt(n)); } loadVars(pid); }
 async function delVar(id,pid){ if(await guard(async()=>{ await db.delVariante(id); return true; })){ loadVars(pid); VARS=null; } }
 
 /* ---------- foto ---------- */
@@ -670,6 +678,16 @@ function openScan(){
 }
 function stopScan(){ if(scanner){ const s=scanner; scanner=null; s.stop().then(()=>s.clear()).catch(()=>{}); } }
 let VARS=null;
+const embDe = v => +(v&&v.unidades_embalagem)||1;
+const temRef = (v,nr) => !!nr && String((v&&v.codigo)||'').split(/\s*[\/;]\s*/).concat((v&&v.codigo)||'').some(c=>normRef(c)===nr);
+// contado à embalagem (cx, pct…) ou à peça (un, lima, seringa, tablet…)
+const aEmb = u => /^(cx|caixa|pct|pac|emb|kit|conj|ml|g$|gr|l$|fr|rolo|garraf)/i.test(String(u||'').trim());
+const PECAS = ['lima','seringa','tablet','fio','broca','bata'];
+const aPeca = r => PECAS.includes(nrm(r.unidade)) || embProd(r.produto_id)>1;
+async function comVars(){ if(!VARS) VARS=await db.variantesTodas().catch(()=>null); }
+// unidades por caixa de um produto, para o texto das encomendas: só se todas as referências em caixa disserem o mesmo
+function embProd(pid){ const l=[...new Set((VARS||[]).filter(v=>v.produto_id===pid&&embDe(v)>1).map(embDe))]; return l.length===1?l[0]:1; }
+function caixasTxt(pid,q){ const n=embProd(pid); if(n<=1) return ''; const c=q/n; return Number.isInteger(c)&&c>0?` (${fmt(c)} caixa${c>1?'s':''} de ${fmt(n)})`:` (vem em caixas de ${fmt(n)})`; }
 async function onScan(code){
   code=String(code||'').trim(); if(!code) return; stopScan();
   if(navigator.vibrate) try{ navigator.vibrate(60); }catch(e){}
@@ -677,7 +695,7 @@ async function onScan(code){
   if(m){ const k=m[1].trim(); p=S.prods.find(x=>x.codigo===k||x.id===k); }
   else{
     p=S.prods.find(x=>x.codigo_barras===code) || S.prods.find(x=>(x.codigo||'').toLowerCase()===code.toLowerCase());
-    if(!p){ if(!VARS) VARS=await guard(()=>db.variantesTodas())||[]; const v=VARS.find(x=>x.codigo&&normRef(x.codigo)===normRef(code)); if(v) p=S.prods.find(x=>x.id===v.produto_id); }
+    if(!p){ if(!VARS) VARS=await guard(()=>db.variantesTodas())||[]; const v=VARS.find(x=>temRef(x,normRef(code))); if(v) p=S.prods.find(x=>x.id===v.produto_id); }
   }
   if(p && rowOf(p.id)) return lido(p.id);
   if(p){ toast(dName(p)+' não tem stock nesta clínica.',null,true); closeSheet(); return; }
@@ -839,12 +857,12 @@ async function levarPara(dest){ const L=S.levar.filter(i=>i.de===S.clin&&i.para_
   if(!confirm(`Confirmas que levaste ${L.length} produto${L.length>1?'s':''} para ${dest}? Sai do stock de ${S.clin} e entra no de ${dest}.`)) return;
   const g=await guard(()=>db.levarParte(L.map(i=>i.id))); if(!g) return;
   await recarregar(false); await rCompras(); toast('Passou para o stock de '+curto(dest)); }
-function textoEnc(e){
+function textoEnc(e){ // caixas: ver caixasTxt
   let t=`Encomenda — Dentalsaúde ${S.clin}\n${e.fornecedor?'Fornecedor: '+e.fornecedor+'\n':''}Data: ${new Date().toLocaleDateString('pt-PT')}\n\n`;
-  agregarItens(e.itens).forEach(i=>{ const p=S.prods.find(x=>x.id===i.produto_id)||{}; t+=`• ${dName(p)}${p.referencia?' (ref. '+p.referencia+')':''} — ${fmt(i.quantidade)} ${p.unidade||'un'}\n`; });
+  agregarItens(e.itens).forEach(i=>{ const p=S.prods.find(x=>x.id===i.produto_id)||{}; t+=`• ${dName(p)}${p.referencia?' (ref. '+p.referencia+')':''} — ${fmt(i.quantidade)} ${p.unidade||'un'}${caixasTxt(i.produto_id,num(i.quantidade))}\n`; });
   return t+'\nObrigado.';
 }
-function partilharEnc(id){ const e=S.encAll.find(x=>x.id===id); if(!e) return;
+async function partilharEnc(id){ const e=S.encAll.find(x=>x.id===id); if(!e) return; await comVars();
   const f=S.forns.find(x=>nrm(x.nome)===nrm(e.fornecedor))||{};
   window._enc=e;
   const nP=agregarItens(e.itens).length;
@@ -868,9 +886,9 @@ async function encPDF(){
   for(const i of agregarItens(e.itens)){ const p=S.prods.find(x=>x.id===i.produto_id)||{};
     if(y>270){ doc.addPage(); y=16; }
     if(p.foto_url){ const d=await imgDataURL(p.foto_url); if(d) try{ doc.addImage(d,'JPEG',14,y,16,16); }catch(_){} }
-    doc.setTextColor(40); doc.setFont('helvetica','bold'); doc.setFontSize(11); doc.text(doc.splitTextToSize(dName(p),120)[0],34,y+6);
+    doc.setTextColor(40); doc.setFont('helvetica','bold'); doc.setFontSize(11); doc.text(doc.splitTextToSize(dName(p),105)[0],34,y+6);
     doc.setFont('helvetica','normal'); doc.setFontSize(9); doc.setTextColor(110); if(p.referencia) doc.text('ref. '+p.referencia,34,y+12);
-    doc.setFont('helvetica','bold'); doc.setFontSize(12); doc.setTextColor(40); doc.text(fmt(i.quantidade)+' '+(p.unidade||'un'),196,y+8,{align:'right'});
+    doc.setFont('helvetica','bold'); doc.setFontSize(12); doc.setTextColor(40); doc.text(fmt(i.quantidade)+' '+(p.unidade||'un')+caixasTxt(i.produto_id,num(i.quantidade)),196,y+8,{align:'right'});
     y+=19; doc.setDrawColor(228); doc.line(14,y-2,196,y-2); }
   guardarPDF(doc,'encomenda_'+slug(e.fornecedor||S.clin)+'.pdf');
 }
@@ -942,10 +960,10 @@ async function ceCriar(){ ceSync();
   CE=null; S.cot=await db.cotacoes(S.clin); closeSheet(); await rCompras(); enviarCot(id); }
 function textoCot(c){
   let t=`Pedido de cotação — Dentalsaúde ${S.clin}\nData: ${new Date().toLocaleDateString('pt-PT')}\n\nBom dia. Agradecemos o vosso melhor preço (sem IVA), o prazo de entrega e os portes para:\n\n`;
-  c.itens.forEach(i=>{ const p=S.prods.find(x=>x.id===i.produto_id)||{}; t+=`• ${dName(p)}${p.referencia?' (ref. '+p.referencia+')':''} — ${fmt(i.quantidade)} ${p.unidade||'un'}\n`; });
+  c.itens.forEach(i=>{ const p=S.prods.find(x=>x.id===i.produto_id)||{}; t+=`• ${dName(p)}${p.referencia?' (ref. '+p.referencia+')':''} — ${fmt(i.quantidade)} ${p.unidade||'un'}${caixasTxt(i.produto_id,num(i.quantidade))}\n`; });
   return t+'\nSe algum produto não tiverem, indiquem por favor uma alternativa equivalente.\n\nObrigado.';
 }
-function enviarCot(id){ const c=S.cot.find(x=>x.id===id); if(!c) return;
+async function enviarCot(id){ const c=S.cot.find(x=>x.id===id); if(!c) return; await comVars();
   const fs=c.fornecedores.map(n=>S.forns.find(f=>f.nome===n)||{nome:n});
   const emails=fs.filter(f=>f.email).map(f=>f.email), was=fs.filter(f=>f.whatsapp), sem=fs.filter(f=>!f.email&&!f.whatsapp);
   window._cotEmails=emails.join(',');
@@ -1100,12 +1118,13 @@ function invGuardar(){ try{ localStorage.setItem(invKey(),JSON.stringify(INV)); 
 function openInv(){
   let salvo=null; try{ salvo=JSON.parse(localStorage.getItem(invKey())||'null'); }catch(e){}
   const n=S.stock.length;
-  sheet(`<h2>Inventário · ${esc(S.clin)}</h2><div class="sub">Percorre os ${n} produtos por gaveta. Em cada um: conta, cola a etiqueta e carrega em Seguinte. Podes parar e continuar depois — o progresso fica guardado neste aparelho.</div>
+  sheet(`<h2>Inventário · ${esc(S.clin)}</h2><div class="sub">Percorre os produtos por gaveta. Em cada um: conta, cola a etiqueta e carrega em Seguinte. Podes parar e continuar depois — o progresso fica guardado neste aparelho.</div>
     ${salvo&&salvo.ids?`<button class="btn primary" onclick="invRetomar()">Continuar (${Object.keys(salvo.cont).length} de ${salvo.ids.length} contados)</button><button class="btn ghost" onclick="invNovo()">Recomeçar do zero</button>`
-      :`<button class="btn primary" onclick="invNovo()">Começar</button>`}
+      :`<button class="btn primary" onclick="invNovo()">Começar (${n} produtos)</button>`}
+    ${S.stock.some(aPeca)?`<button class="btn ghost" onclick="${salvo&&salvo.ids?"if(!confirm('Há um inventário a meio. Começar outro apaga essas contagens. Continuar?')) return;":''}invNovo(true)">Só os que se contam à peça (${S.stock.filter(aPeca).length})</button>`:''}
     <div class="sub" style="margin-top:12px">Antes de começar: imprime as etiquetas em Mais → Etiquetas QR.</div>`); }
-function invNovo(){
-  const ids=S.stock.slice().sort((a,b)=>(a.localizacao||'~').localeCompare(b.localizacao||'~','pt',{numeric:true})||(a.categoria||'').localeCompare(b.categoria||'','pt')||dName(a).localeCompare(dName(b),'pt')).map(r=>r.produto_id);
+function invNovo(soPecas){
+  const ids=S.stock.filter(r=>!soPecas||aPeca(r)).sort((a,b)=>(a.localizacao||'~').localeCompare(b.localizacao||'~','pt',{numeric:true})||(a.categoria||'').localeCompare(b.categoria||'','pt')||dName(a).localeCompare(dName(b),'pt')).map(r=>r.produto_id);
   INV={i:0,ids,cont:{},etq:{}}; invGuardar(); invDraw(); }
 function invRetomar(){ try{ INV=JSON.parse(localStorage.getItem(invKey())); }catch(e){ return invNovo(); }
   INV.ids=INV.ids.filter(id=>rowOf(id)); INV.i=Math.min(INV.i,INV.ids.length); invDraw(); }
@@ -1286,11 +1305,30 @@ async function fxEscolher(){
 function fxMatch(l){
   const ref=l.referencia||l.ref||'', nr=normRef(ref), desc=l.descricao||l.desc||'';
   let p=null;
-  if(nr){ const v=(VARS||[]).find(x=>x.codigo&&normRef(x.codigo)===nr); if(v) p=S.prods.find(x=>x.id===v.produto_id);
+  if(nr){ const v=(VARS||[]).find(x=>temRef(x,nr)); if(v) p=S.prods.find(x=>x.id===v.produto_id);
     if(!p) p=S.prods.find(x=>String(x.referencia||'').split(/[\/,;+]/).some(s=>normRef(s)&&normRef(s)===nr)); }
   if(!p && desc){ const d=nrm(desc); p=S.prods.find(x=>x.nome&&d.includes(nrm(x.nome))); }
-  return {ref, desc, qtd:num(l.quantidade??l.qtd??l.unds), preco:num(l.preco_unitario??l.preco??l.neto), pid:p?p.id:null, novo:'', incluir:!!p};
-}
+  const x={ref, desc, fq:num(l.quantidade??l.qtd??l.unds), fp:num(l.preco_unitario??l.preco??l.neto), pid:p?p.id:null, novo:'', incluir:!!p};
+  return fxConv(x, fxEmbGuardada(x)); }
+// ---- caixas: a fatura diz caixas (fq, fp), a app conta unidades (qtd, preco) ----
+function fxVar(pid,ref){ const nr=normRef(ref); return nr?(VARS||[]).find(v=>v.produto_id===pid&&temRef(v,nr)):null; }
+function fxEmbGuardada(l){ if(!l.pid) return 1; const v=fxVar(l.pid,l.ref); return v?embDe(v):embProd(l.pid); } // referência nova: a caixa habitual do produto
+function fxConv(l,n){ l.emb=n>0?n:1; l.qtd=+(l.fq*l.emb).toFixed(4); l.preco=l.emb===1?l.fp:+(l.fp/l.emb).toFixed(4); return l; }
+function fxEmb(i,v){ const n=num(v); if(n<=0){ toast('Indica quantas unidades traz a caixa.',null,true); fxDraw(); return; } FX[i].embu=true; fxConv(FX[i],n); fxDraw(); }
+// número de peças escrito na descrição ("CX. 24", "24 UDS"); é só uma sugestão, nunca se aplica sozinho
+function fxDica(l){ const m=/(?:\bcx|\bcaixa|\bemb|\bpack|\bc\/)\.?\s*(?:de\s*)?(\d{1,4})(?![\d.,]*\s*(?:mm|ml|cm|gr?|m|kg|l)\b)\b|\b(\d{1,4})\s*(?:u|un|uni|unid|unids|unds|uds|ud|unidades|pcs)\b/i.exec(l.desc||''); const n=m?+(m[1]||m[2]):0; return n>1?n:0; }
+function fxCaixa(l,i,p){ if(!l.incluir||!(p||l.novo)) return '';
+  const u=p?p.unidade||'un':'un', un=!aEmb(u);
+  const campo=`caixa de <input value="${fmt(l.emb)}" inputmode="decimal" aria-label="Unidades por caixa" onchange="fxEmb(${i},this.value)" style="width:50px;text-align:center;display:inline-block;padding:4px">`;
+  if(l.emb!==1){ const mudou=Math.abs(l.qtd-l.fq*l.emb)>1e-6;
+    return `<div style="font-size:12.5px;margin-top:6px;background:var(--primary-bg);color:var(--primary-d);border-radius:9px;padding:6px 8px">📦 Fatura: ${fmt(l.fq)} × ${campo} = <b>${fmt(l.fq*l.emb)} ${esc(u)}</b>${l.fp?` · ${eur(l.fp)} ÷ ${fmt(l.emb)}`:''}${mudou?` · corrigido à mão para <b>${fmt(l.qtd)}</b>`:''}${l.fq>=l.emb?`<div style="color:var(--red);font-weight:600">⚠ Confirma: a fatura diz mesmo ${fmt(l.fq)} caixas? Se forem ${fmt(l.fq)} ${esc(u)}, põe 1.</div>`:''}</div>`; }
+  const d=un?fxDica(l):0;
+  if(d) return `<div style="font-size:12.5px;margin-top:6px;background:var(--amber-bg);color:var(--amber);border-radius:9px;padding:6px 8px">A fatura fala em ${d}. Contam-se à peça? <button style="font-weight:700;text-decoration:underline" onclick="fxEmb(${i},${d})">Sim, 1 caixa = ${d} ${esc(u)}</button></div>`;
+  return un?`<div style="font-size:12px;color:var(--muted);margin-top:5px">${campo} <small>(1 = não vem em caixa)</small></div>`:''; }
+// guarda a referência (e as unidades por caixa) para a próxima fatura
+async function fxLembrar(pid,l){ if(!l.ref) return; VARS=VARS||[]; const v=fxVar(pid,l.ref);
+  if(!v){ await db.addVariante(pid,l.desc||null,l.ref,l.emb); VARS=await db.variantesTodas(); }
+  else if(l.embu && v.id && embDe(v)!==l.emb){ await db.guardarEmb(v.id,l.emb); v.unidades_embalagem=l.emb; } }
 // ---- ligar a fatura a uma encomenda aberta (feita na app) ----
 function fxCands(){ const pids=new Set(FX.filter(l=>l.incluir&&l.pid).map(l=>l.pid));
   return S.enc.map(e=>{ const ep=new Set(e.itens.map(i=>i.produto_id)); return {e, hit:[...ep].filter(x=>pids.has(x)).length, tot:ep.size}; })
@@ -1307,7 +1345,7 @@ function fxAlocar(e,sel){
   });
   return {rec, div, extra:sel.filter(l=>!l.pid || !e.itens.some(i=>i.produto_id===l.pid))};
 }
-function fxDraw(){
+function fxDraw(){ const _l=document.getElementById('fxLista'), _t=_l?_l.scrollTop:0, _s=sheetScroll();
   const body=document.getElementById('fxBody'); const ok=FX.filter(l=>l.pid).length;
   const cands=fxCands(), e=FX._enc&&S.enc.find(x=>x.id===FX._enc);
   if(FX._enc && !e) FX._enc=null;
@@ -1329,15 +1367,15 @@ function fxDraw(){
   }
   body.innerHTML=encBox+`<div class="sub">${ok} de ${FX.length} linhas reconhecidas. Nas outras, escolhe o produto ou escreve um nome novo para o criar.</div>
     <div class="fxg" style="font-size:10.5px;color:var(--muted);text-transform:uppercase"><span>Produto</span><span style="text-align:center">Qt</span><span style="text-align:center">€/un</span><span></span></div>
-    <div style="max-height:44vh;overflow:auto">${FX.map((l,i)=>{ const p=l.pid?S.prods.find(x=>x.id===l.pid):null;
+    <div id="fxLista" style="max-height:44vh;overflow:auto">${FX.map((l,i)=>{ const p=l.pid?S.prods.find(x=>x.id===l.pid):null;
       const dv=l.incluir&&l.pid&&FX._div&&FX._div[l.pid], dvt=dv&&dv.length>1?' → '+dv.filter(x=>x[1]>0).map(x=>curto(x[0])+' '+fmt(x[1])).join(' · '):'';
       const st=!l.incluir?'<span style="color:var(--muted)">ignorada</span>':dv?`<span style="color:var(--ok)">📦 da encomenda${esc(dvt)}</span>`:l.pid?'<span style="color:var(--ok)">✓ reconhecido</span>':l.novo?'<span style="color:var(--primary)">✚ novo</span>':'<span style="color:var(--red)">escolhe ou escreve</span>';
       return `<div class="fxrow" style="${l.incluir?'':'opacity:.45'}"><div style="font-size:12px;color:var(--muted);margin-bottom:5px">${esc(l.desc)} · <b style="color:var(--ink)">${esc(l.ref)}</b> · ${st}</div>
-        <div class="fxg"><input list="dlProds" value="${esc(p?dName(p):l.novo)}" placeholder="produto…" onchange="fxSet(${i},this.value)"><input value="${fmt(l.qtd)}" inputmode="decimal" onchange="FX[${i}].qtd=num(this.value);if(FX._enc)fxDraw()" style="text-align:center"><input value="${l.preco?String(l.preco).replace('.',','):''}" inputmode="decimal" onchange="FX[${i}].preco=num(this.value)" style="text-align:center"><button class="x" onclick="FX[${i}].incluir=!FX[${i}].incluir;fxDraw()">${l.incluir?'✕':'↺'}</button></div></div>`; }).join('')}</div>
+        <div class="fxg"><input list="dlProds" value="${esc(p?dName(p):l.novo)}" placeholder="produto…" onchange="fxSet(${i},this.value)"><input value="${fmt(l.qtd)}" inputmode="decimal" onchange="FX[${i}].qtd=num(this.value);fxDraw()" style="text-align:center"><input value="${l.preco?String(l.preco).replace('.',','):''}" inputmode="decimal" onchange="FX[${i}].preco=num(this.value)" style="text-align:center"><button class="x" onclick="FX[${i}].incluir=!FX[${i}].incluir;fxDraw()">${l.incluir?'✕':'↺'}</button></div>${fxCaixa(l,i,p)}</div>`; }).join('')}</div>
     ${dlProds()}
     <div class="field" style="margin-top:12px"><label>Fornecedor da fatura</label><input id="fxForn" list="dlForn" autocomplete="off" value="${esc(FX._forn||'')}" onchange="FX._forn=this.value">${dlForn()}</div>
-    <button class="btn ok" id="fxOk" onclick="fxGravar()">${e?'Dar entrada e fechar a encomenda':'Dar entrada em '+esc(S.clin)}</button>`; }
-function fxSet(i,v){ const p=prodPorNome(v); if(p){ FX[i].pid=p.id; FX[i].novo=''; } else { FX[i].pid=null; FX[i].novo=v.trim(); } FX[i].incluir=!!(p||v.trim()); fxDraw(); }
+    <button class="btn ok" id="fxOk" onclick="fxGravar()">${e?'Dar entrada e fechar a encomenda':'Dar entrada em '+esc(S.clin)}</button>`; const _n=document.getElementById('fxLista'); if(_n) _n.scrollTop=_t; if(_l) sheetScroll(_s); }
+function fxSet(i,v){ const p=prodPorNome(v); if(p){ FX[i].pid=p.id; FX[i].novo=''; } else { FX[i].pid=null; FX[i].novo=v.trim(); } FX[i].incluir=!!(p||v.trim()); if(!FX[i].embu){ const n=fxEmbGuardada(FX[i]); if(n!==FX[i].emb) fxConv(FX[i],n); } fxDraw(); }
 async function fxGravar(){
   const forn=(document.getElementById('fxForn').value||'').trim()||null;
   const sel=FX.filter(l=>l.incluir&&l.qtd>0&&(l.pid||l.novo));
@@ -1352,16 +1390,16 @@ async function fxGravar(){
     if(!g){ document.getElementById('fxOk').disabled=false; return; }
     // guardar as referências da fatura nos produtos da encomenda (para a próxima vez)
     for(const l of sel.filter(l=>l.pid&&l.ref&&!A.extra.includes(l)))
-      if(!(VARS||[]).some(v=>v.produto_id===l.pid&&normRef(v.codigo)===normRef(l.ref))) await guard(async()=>{ await db.addVariante(l.pid,l.desc||null,l.ref); (VARS=VARS||[]).push({produto_id:l.pid,codigo:l.ref}); return true; });
+      await guard(()=>fxLembrar(l.pid,l));
     encMsg=`Encomenda ${e.fornecedor||''} fechada`; lista=A.extra;
   }
   for(const l of lista){
     const ok=await guard(async()=>{
       let pid=l.pid;
       if(!pid){ const d=await db.criarProduto({nome:l.novo,referencia:l.ref||null,fornecedor:forn,unidade:'un'},S.clinicas.map(c=>c.nome),proximoCodigo()); pid=d.id; S.prods.push(d); novos++; }
-      if(l.ref && !(VARS||[]).some(v=>v.produto_id===pid&&normRef(v.codigo)===normRef(l.ref))){ await db.addVariante(pid,l.desc||null,l.ref); (VARS=VARS||[]).push({produto_id:pid,codigo:l.ref}); }
       const r=await db.mover({produto_id:pid,clinica:S.clin,tipo:'entrada',qtd:l.qtd,preco:l.preco||null,fornecedor:forn,nota:'fatura',origem:'fatura',grupo});
       grupo=r.grupo; return true; });
+    if(ok) await guard(()=>fxLembrar(l.pid||(S.prods.find(p=>nrm(p.nome)===nrm(l.novo))||{}).id,l));
     if(ok) n++;
   }
   closeSheet(); await recarregar(true); render();
@@ -1376,7 +1414,7 @@ async function fxGravar(){
 const dlProds=()=>`<datalist id="dlProds">${S.prods.map(p=>`<option value="${esc(dName(p))}">`).join('')}</datalist>`;
 const dlForn=()=>`<datalist id="dlForn">${S.forns.map(f=>`<option value="${esc(f.nome)}">`).join('')}</datalist>`;
 const dlCat=()=>`<datalist id="dlCat">${[...new Set(S.prods.map(p=>p.categoria).filter(Boolean))].sort().map(c=>`<option value="${esc(c)}">`).join('')}</datalist>`;
-const dlUni=()=>`<datalist id="dlUni">${['un','cx','pct','par','fr','ml','g','rolo','seringa'].map(u=>`<option value="${u}">`).join('')}</datalist>`;
+const dlUni=()=>`<datalist id="dlUni">${['un','cx','pct','lima','seringa','tablet','fio','broca','bata','par','fr','ml','g','rolo'].map(u=>`<option value="${u}">`).join('')}</datalist>`;
 function sheet(html){ closeSheet(true); const b=document.createElement('div'); b.className='bg'; b.id='sheetBg';
   b.onclick=e=>{ if(e.target===b) closeSheet(); }; b.innerHTML=`<div class="sheet" role="dialog"><div class="grab"></div>${html}</div>`; document.body.appendChild(b); }
 function closeSheet(keepScan){ if(!keepScan) stopScan(); else if(scanner) stopScan(); const e=document.getElementById('sheetBg'); if(e) e.remove(); }

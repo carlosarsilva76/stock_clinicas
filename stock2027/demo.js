@@ -26,7 +26,7 @@ window.demoDb = function(){
   const P = [
     ['Luvas nitrilo M','Descartáveis','cx','Douromed','LN-M100',[3,9],[4,4],'Gaveta 1',9],
     ['Babetes','Descartáveis','pct','Dentalexpress','BB-500',[6,2],[3,3],'Gaveta 1',5],
-    ['Articaína 4% 1:100.000','Anestesia','cx','Douromed','ART-50',[1,4],[2,2],'Gaveta 2',3],
+    ['Articaína 4% 1:100.000','Anestesia','tablet','Douromed','ART-50',[7,20],[10,10],'Gaveta 2',9],
     ['Agulhas 30G curtas','Anestesia','cx','Douromed','AG30C',[5,5],[2,2],'Gaveta 2',2],
     ['Compósito A2 seringa','Dentisteria','un','Dentalexpress','CMP-A2',[4,1],[3,3],'Gaveta 3',4],
     ['Adesivo universal','Dentisteria','fr','Dentalexpress','ADU-5',[2,2],[1,1],'Gaveta 3',1],
@@ -37,7 +37,7 @@ window.demoDb = function(){
     ['Fio de sutura 4/0','Cirurgia','cx','Douromed','SUT-40',[1,3],[1,1],'Gaveta 5',1],
     ['Pasta de profilaxia','Higiene oral','fr','Dentalexpress','PP-200',[3,2],[1,1],'Gaveta 4',2],
     ['Hipoclorito 5,25%','Endodontia','fr','Dentalexpress','HIP-500',[2,1],[1,1],'Gaveta 6',1],
-    ['Limas K 25 mm','Endodontia','cx','Douromed','LK25',[4,3],[2,2],'Gaveta 6',1],
+    ['Limas K 25 mm','Endodontia','lima','Douromed','LK25',[24,18],[2,2],'Gaveta 6',3],
     ['Copos descartáveis','Descartáveis','pct','Dentalexpress','CP-100',[12,8],[4,4],'Armário A',6],
     ['Luvas nitrilo S','Descartáveis','cx','Douromed','LN-S100',[2,3],[3,3],'Gaveta 1',5],
     ['Luvas nitrilo L','Descartáveis','cx','Douromed','LN-L100',[1,2],[2,2],'Gaveta 1',3],
@@ -52,12 +52,13 @@ window.demoDb = function(){
     ['Compressas 5x5','Cirurgia','pct','Douromed','CMP-55',[3,2],[4,4],'Gaveta 5',4],
     ['Pontas de aspiração cirúrgica','Cirurgia','pct','Douromed','PAC-25',[1,0],[1,1],'Gaveta 5',1],
     ['Cones de papel 25','Endodontia','cx','Douromed','CP-25',[1,2],[1,1],'Gaveta 6',1],
+    ['Gelo instantâneo','Descartáveis','un','Dentalexpress','GEL-24',[6,11],[2,2],'Armário A',3],
   ];
   const produtos=[], stock=[], movs=[], variantes=[];
   P.forEach((p,i)=>{
     const id=uid();
     produtos.push({id,nome:p[0],alcunha:null,categoria:p[1],unidade:p[2],fornecedor:p[3],referencia:p[4],codigo:'P'+String(i+1).padStart(4,'0'),codigo_barras:i===0?'5601234567890':null,foto_url:null,ativo:true});
-    variantes.push({id:uid(),produto_id:id,nome_comercial:p[0],codigo:p[4]});
+    variantes.push({id:uid(),produto_id:id,nome_comercial:p[0],codigo:p[4],unidades_embalagem:({'GEL-24':24,'LK25':6,'ART-50':5}[p[4]]||1)});
     CL.forEach((c,ci)=>{
       stock.push({id:uid(),produto_id:id,clinica:c,quantidade:p[5][ci],minimo:p[6][ci],maximo:null,localizacao:p[7],validade:i===2?new Date(Date.now()+40*864e5).toISOString().slice(0,10):i===4?new Date(Date.now()+25*864e5).toISOString().slice(0,10):null,etiqueta_em:i<4?daysAgo(3):null});
       for(let k=0;k<3;k++) movs.push({id:uid(),grupo:uid(),produto_id:id,clinica:c,tipo:'saida',quantidade:Math.max(1,Math.round(p[8]/3)),perfil:ci?'Póvoa':'Paredes',origem:'app',anulado:false,criado_em:daysAgo(5+k*20),saldo_antes:null,saldo_apos:null});
@@ -68,13 +69,13 @@ window.demoDb = function(){
   const pid = n => produtos.find(p=>p.nome===n).id;
   const kits=[
     {id:uid(),nome:'Destartarização',icone:'🪥',ordem:1,ativo:true,itens:[['Babetes',1],['Sugadores',1],['Pasta de profilaxia',0.1],['Copos descartáveis',1]]},
-    {id:uid(),nome:'Restauração',icone:'🦷',ordem:2,ativo:true,itens:[['Articaína 4% 1:100.000',0.02],['Agulhas 30G curtas',0.01],['Compósito A2 seringa',0.25],['Adesivo universal',0.05],['Ácido ortofosfórico',0.5],['Rolos de algodão',0.05],['Sugadores',0.02]]},
-    {id:uid(),nome:'Extração simples',icone:'🩺',ordem:3,ativo:true,itens:[['Articaína 4% 1:100.000',0.04],['Agulhas 30G curtas',0.02],['Fio de sutura 4/0',0.08]]},
+    {id:uid(),nome:'Restauração',icone:'🦷',ordem:2,ativo:true,itens:[['Articaína 4% 1:100.000',0.1],['Agulhas 30G curtas',0.01],['Compósito A2 seringa',0.25],['Adesivo universal',0.05],['Ácido ortofosfórico',0.5],['Rolos de algodão',0.05],['Sugadores',0.02]]},
+    {id:uid(),nome:'Extração simples',icone:'🩺',ordem:3,ativo:true,itens:[['Articaína 4% 1:100.000',0.2],['Agulhas 30G curtas',0.02],['Fio de sutura 4/0',0.08]]},
   ].map(k=>({...k,itens:k.itens.map(([n,q])=>({kit_id:k.id,produto_id:pid(n),quantidade:q}))}));
   // Encomenda grande de exemplo (uma por clínica), já marcada como Encomendado
   const encomendas=[];
-  const GRANDE=[['Luvas nitrilo M',10],['Luvas nitrilo S',6],['Luvas nitrilo L',4],['Articaína 4% 1:100.000',4],['Agulhas 30G curtas',3],
-    ['Ácido ortofosfórico',2],['Rolos de algodão',6],['Máscaras cirúrgicas',6],['Fio de sutura 4/0',2],['Limas K 25 mm',3],
+  const GRANDE=[['Luvas nitrilo M',10],['Luvas nitrilo S',6],['Luvas nitrilo L',4],['Articaína 4% 1:100.000',20],['Agulhas 30G curtas',3],
+    ['Ácido ortofosfórico',2],['Rolos de algodão',6],['Máscaras cirúrgicas',6],['Fio de sutura 4/0',2],['Limas K 25 mm',18],
     ['Toalhetes desinfetantes',6],['Desinfetante superfícies 1L',4],['Mangas de esterilização 75mm',2],['Mangas de esterilização 150mm',2],
     ['Indicadores químicos',1],['Toucas descartáveis',4],['Viseiras',5],['Lâminas de bisturi nº15',2],['Compressas 5x5',8],
     ['Pontas de aspiração cirúrgica',2],['Cones de papel 25',3]];
@@ -131,7 +132,8 @@ window.demoDb = function(){
     produtos(){ return wait(produtos.filter(p=>p.ativo).sort((a,b)=>a.nome.localeCompare(b.nome,'pt'))); },
     variantes(p){ return wait(variantes.filter(v=>v.produto_id===p)); },
     variantesTodas(){ return wait(variantes); },
-    addVariante(p,n,c){ variantes.push({id:uid(),produto_id:p,nome_comercial:n||null,codigo:c||null}); return wait(true); },
+    addVariante(p,n,c,emb){ variantes.push({id:uid(),produto_id:p,nome_comercial:n||null,codigo:c||null,unidades_embalagem:emb||1}); return wait(true); },
+    guardarEmb(id,n){ variantes.find(v=>v.id===id).unidades_embalagem=n; return wait(true); },
     delVariante(id){ const i=variantes.findIndex(v=>v.id===id); if(i>=0) variantes.splice(i,1); return wait(true); },
     movs(p,c,n){ return wait(movs.filter(m=>m.produto_id===p&&m.clinica===c).sort((a,b)=>b.criado_em.localeCompare(a.criado_em)).slice(0,n||30)); },
     movsPeriodo(de,ate,c){ return wait(movs.filter(m=>(!c||m.clinica===c)&&m.criado_em.slice(0,10)>=de&&m.criado_em.slice(0,10)<=ate).sort((a,b)=>a.criado_em.localeCompare(b.criado_em))); },
@@ -201,8 +203,9 @@ window.demoDb = function(){
       if(s.ultimo_preco!=null) r[s.clinica].valor+=s.ultimo_preco*s.quantidade; else if(s.quantidade>0) r[s.clinica].produtos_sem_preco++; });
       return wait(Object.values(r).map(x=>({...x,valor:+x.valor.toFixed(2)}))); },
     async lerFatura(){ await new Promise(r=>setTimeout(r,1200));
-      // Fatura de exemplo da Dentalexpress: 9 linhas, 7 reconhecidas pela referência, 2 por associar
-      return [{referencia:'BB-500',descricao:'BABETE PLASTIFICADO AZUL 500UN',quantidade:4,preco_unitario:11.9},
+      // Fatura de exemplo da Dentalexpress: 10 linhas, 8 reconhecidas (o gelo vem em caixa de 24) pela referência, 2 por associar
+      return [{referencia:'GEL-24',descricao:'BOLSA GELO INSTANTANEO CX 24 UN',quantidade:1,preco_unitario:24},
+              {referencia:'BB-500',descricao:'BABETE PLASTIFICADO AZUL 500UN',quantidade:4,preco_unitario:11.9},
               {referencia:'CMP-A2',descricao:'COMPOSITO NANOHIBRIDO A2 4G',quantidade:6,preco_unitario:24.5},
               {referencia:'ADU-5',descricao:'ADESIVO UNIVERSAL 5ML',quantidade:2,preco_unitario:58},
               {referencia:'SUG-100',descricao:'SUGADOR DESCARTAVEL AZUL 100UN',quantidade:10,preco_unitario:2.35},
