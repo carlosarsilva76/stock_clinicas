@@ -1,1 +1,2 @@
 App nova 2027
+Versao 2027.6
